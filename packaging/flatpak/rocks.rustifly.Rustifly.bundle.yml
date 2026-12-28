@@ -1,0 +1,38 @@
+# The release workflow's Flatpak: the binary the Linux job built, packaged
+# into the same sandbox as rocks.rustifly.Rustifly.yml describes. The
+# job unpacks the release tarball into built/ beside this file first.
+id: rocks.rustifly.Rustifly
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: rustifly
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  - --socket=pulseaudio
+  # Soloist's private audio route, for its equalizer and visualizers.
+  - --filesystem=xdg-run/pipewire-0
+  - --share=network
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --own-name=org.mpris.MediaPlayer2.rustifly
+  - --persist=.local/state
+modules:
+  - name: rustifly
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 rustifly /app/bin/rustifly
+      - install -Dm644 packaging/applications/*.desktop /app/share/applications/rocks.rustifly.Rustifly.desktop
+      - sed -i 's/^Icon=.*$/Icon=rocks.rustifly.Rustifly/;s/^StartupWMClass=rustifly$/StartupWMClass=rocks.rustifly.Rustifly/' /app/share/applications/rocks.rustifly.Rustifly.desktop
+      - install -Dm644 packaging/icons/*.svg /app/share/icons/hicolor/scalable/apps/rocks.rustifly.Rustifly.svg
+      - install -Dm644 packaging/flatpak/rocks.rustifly.Rustifly.metainfo.xml /app/share/metainfo/rocks.rustifly.Rustifly.metainfo.xml
+      - install -Dm644 LICENSE /app/share/licenses/rustifly/LICENSE
+      - install -Dm644 THIRD-PARTY-NOTICES.txt /app/share/licenses/rustifly/THIRD-PARTY-NOTICES.txt
+    sources:
+      - type: dir
+        path: built
+      # Metainfo belongs to this packaging checkout, not the portable archive.
+      - type: file
+        path: rocks.rustifly.Rustifly.metainfo.xml
+        dest: packaging/flatpak

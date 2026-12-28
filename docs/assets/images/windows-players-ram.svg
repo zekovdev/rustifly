@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 394" width="840" height="394" role="img" aria-labelledby="title description">
+<title id="title">Private RAM during playback</title>
+<desc id="description">On this Windows PC Spotify used 11.32 times and Spotifast used 1.77 times as much private memory as Rustifly.</desc>
+<style>
+text {font-family:"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:no-preference) {
+ .bar {transform-box:fill-box;transform-origin:left center;animation:draw .85s cubic-bezier(.15,.75,.22,1) both}
+ @keyframes draw {from {transform:scaleX(0)} to {transform:scaleX(1)}}
+}
+</style>
+<rect width="840" height="394" fill="#19181e" rx="24"/>
+<g fill="#fff9f3" font-weight="600">
+<text x="34" y="58" font-size="35" letter-spacing="-.8">Playback memory</text>
+<text x="805" y="57" font-size="24" fill="#c6c1cd" text-anchor="end" font-weight="400">Median over 9.5 s</text>
+<g font-size="30" fill="#ff906d">
+<text x="35" y="121">Rustifly</text>
+<text x="621" y="121" text-anchor="end">64.7 MiB</text>
+<text x="805" y="121" text-anchor="end">1.00×</text>
+<rect x="35" y="138" width="770" height="18" rx="9" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.00s" x="35" y="138" width="68.002" height="18" rx="9" fill="#ff906d"/>
+</g>
+<g font-size="30" fill="#fff9f3">
+<text x="35" y="218">Spotifast</text>
+<text x="621" y="218" text-anchor="end">114.4 MiB</text>
+<text x="805" y="218" text-anchor="end">1.77×</text>
+<rect x="35" y="235" width="770" height="18" rx="9" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.09s" x="35" y="235" width="120.138" height="18" rx="9" fill="#b9b6c4"/>
+</g>
+<g font-size="30" fill="#fff9f3">
+<text x="35" y="315">Spotify</text>
+<text x="621" y="315" text-anchor="end">732.9 MiB</text>
+<text x="805" y="315" text-anchor="end">11.32×</text>
+<rect x="35" y="332" width="770" height="18" rx="9" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.18s" x="35" y="332" width="770.000" height="18" rx="9" fill="#b9b6c4"/>
+</g>
+</g></svg>

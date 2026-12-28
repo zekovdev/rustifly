@@ -1,0 +1,64 @@
+name: Bug report
+description: Something does not work, or the app crashed or vanished.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report will be public. Never post full logs, passwords, tokens, cookies,
+        sign-in links or personal details. If needed, look for a short error message here.
+
+        - Linux: `~/.local/state/rustifly/rustifly.log`
+        - macOS: `~/Library/Application\ Support/me.zekovdev.rustifly/rustifly.log`
+        - Windows: `%LOCALAPPDATA%\zekovdev\rustifly\data\rustifly.log`
+
+        For a crash, check the panic log in the same folder. Remove account names and local paths.
+  - type: input
+    id: version
+    attributes:
+      label: Rustifly version and how you installed it
+      placeholder: "2.0.0, local build from commit abc1234"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Linux
+        - macOS
+        - Windows
+    validations:
+      required: true
+  - type: input
+    id: os_details
+    attributes:
+      label: System details
+      description: Distribution and desktop on Linux, or the OS version.
+      placeholder: "Arch, Hyprland, PipeWire / macOS 15.6 / Windows 11 24H2"
+    validations:
+      required: true
+  - type: dropdown
+    id: plan
+    attributes:
+      label: Spotify plan
+      options:
+        - Premium
+        - Free
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you do, and what happened instead?
+      placeholder: "1. Signed in. 2. Pressed play on a playlist. 3. Nothing played; the button kept spinning."
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Redacted error excerpt
+      description: Include only the few lines needed to explain the problem. Leave this empty if unsure.
+      render: text
+    validations:
+      required: false
