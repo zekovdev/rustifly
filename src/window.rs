@@ -154,25 +154,6 @@ pub fn minimize_window(ctx: &egui::Context) {
     let _ = ctx;
 }
 
-#[cfg(target_os = "linux")]
-mod x11 {
-    use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{
-        AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, MapState, PropMode,
-    };
-    use x11rb::wrapper::ConnectionExt as _;
-
-    /// `_NET_WM_STATE_ADD` in a `_NET_WM_STATE` client message.
-    const ADD: u32 = 1;
-    /// The request comes from an ordinary application.
-    const FROM_APPLICATION: u32 = 1;
-
-    /// The `_NET_WM_STATE` request that adds one state.
-    pub(super) fn message_data(atom: u32) -> [u32; 5] {
-        [ADD, atom, 0, FROM_APPLICATION, 0]
-    }
-}
-
 /// The main window's smallest size with no side panel open. The page and
 /// its top bar fit beside the narrowest sidebar from here.
 pub const MAIN_MIN_SIZE: [f32; 2] = [760.0, 520.0];

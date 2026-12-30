@@ -1,4 +1,4 @@
-Rustifly 3.0.1 | Third-party software
+Rustifly 3.0.2 | Third-party software
 Keep this file with the Rustifly LICENSE.
 Original upstream software and MIT-licensed translations | MIT [92]
 

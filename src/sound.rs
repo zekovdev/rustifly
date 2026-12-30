@@ -161,6 +161,7 @@ impl AudioTap {
     pub fn try_push<T: Copy + Into<f64>>(&self, interleaved: &[T], gain: f32) {
         if self.watched()
             && let Ok(mut samples) = self.samples.try_lock()
+            && samples.capacity() >= KEPT
         {
             record_mono(&mut samples, interleaved, gain);
         }
@@ -646,6 +647,20 @@ mod tests {
         let mut old = [1.0; 8];
         tap.read_window(&mut old, usize::MAX);
         assert_eq!(old, [0.0; 8]);
+        assert_eq!(tap.samples.lock().unwrap().capacity(), capacity);
+    }
+
+    #[cfg(any(target_os = "linux", feature = "soloist-native-audio"))]
+    #[test]
+    fn realtime_tap_waits_for_reserved_storage_and_never_grows() {
+        let tap = AudioTap::new();
+        tap.try_push(&[0.5f32; 2], 1.0);
+        assert_eq!(tap.samples.lock().unwrap().capacity(), 0);
+        tap.watch();
+        let capacity = tap.samples.lock().unwrap().capacity();
+        tap.try_push(&vec![0.25f32; 2 * (KEPT + 10)], 1.0);
+        tap.try_push(&[0.5f32, 0.5], 1.0);
+        assert_eq!(tap.window(2, 0), [0.25, 0.5]);
         assert_eq!(tap.samples.lock().unwrap().capacity(), capacity);
     }
 

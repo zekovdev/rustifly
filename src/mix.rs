@@ -577,7 +577,7 @@ struct Mix {
     uris: HashSet<String>,
     /// The same song is often out more than once, on a single and an album.
     titles: HashSet<(String, String)>,
-    artists: HashMap<String, usize>,
+    artists: HashMap<String, (usize, usize)>,
 }
 
 impl Mix {
@@ -615,15 +615,19 @@ impl Mix {
         }
         let lately = &self.songs[self.songs.len().saturating_sub(ARTIST_GAP)..];
         track.artists.iter().all(|artist| {
-            self.artists
-                .get(&artist.name.trim().to_lowercase())
-                .copied()
-                .unwrap_or(0)
-                < ARTIST_MOST
-                && !lately.iter().flat_map(|song| &song.artists).any(|other| {
-                    other.name.trim().eq_ignore_ascii_case(artist.name.trim())
-                        || (other.uri.is_some() && other.uri == artist.uri)
-                })
+            let name = artist.name.trim().to_lowercase();
+            if let Some(&(count, last)) = self.artists.get(&name)
+                && (count >= ARTIST_MOST || self.songs.len() - last <= ARTIST_GAP)
+            {
+                return false;
+            }
+            !artist.uri.as_deref().is_some_and(|uri| {
+                !uri.is_empty()
+                    && lately
+                        .iter()
+                        .flat_map(|song| &song.artists)
+                        .any(|other| other.uri.as_deref() == Some(uri))
+            })
         })
     }
 
@@ -642,10 +646,12 @@ impl Mix {
         self.uris.insert(track.uri.clone());
         self.titles.insert(Self::title(&track));
         for artist in &track.artists {
-            *self
+            let (count, last) = self
                 .artists
                 .entry(artist.name.trim().to_lowercase())
-                .or_default() += 1;
+                .or_default();
+            *count += 1;
+            *last = self.songs.len();
         }
         self.songs.push(track);
         true
@@ -912,6 +918,25 @@ mod tests {
             );
         }
         assert_ne!(set[0].name[..1], set[BLOCK].name[..1]);
+    }
+
+    #[test]
+    fn artist_spacing_handles_non_ascii_names_and_blank_identifiers() {
+        let mut mix = Mix::default();
+        let mut first = track("one", "Björk");
+        first.artists[0].uri = Some(String::new());
+        assert!(mix.draw(&mut vec![first], |_| true));
+        assert!(!mix.takes(&track("two", " BJÖRK ")));
+        let mut other = track("three", "Emilíana Torrini");
+        other.artists[0].uri = Some(String::new());
+        assert!(mix.takes(&other));
+        for i in 0..ARTIST_GAP {
+            assert!(mix.draw(
+                &mut vec![track(&format!("song-{i}"), &format!("guest-{i}"))],
+                |_| true
+            ));
+        }
+        assert!(mix.takes(&track("four", "Björk")));
     }
 
     #[test]

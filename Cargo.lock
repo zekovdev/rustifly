@@ -5635,7 +5635,7 @@ dependencies = [
 
 [[package]]
 name = "rustifly"
-version = "3.0.1"
+version = "3.0.2"
 dependencies = [
  "aes 0.8.4",
  "anyhow",
@@ -5721,7 +5721,6 @@ dependencies = [
  "windows-native-keyring-store",
  "windows-sys 0.60.2",
  "winresource",
- "x11rb",
  "zbus",
  "zbus-secret-service-keyring-store",
  "zip",

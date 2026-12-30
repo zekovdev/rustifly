@@ -229,14 +229,16 @@ pub(super) fn spotify_access_control(app: &mut App, ui: &mut egui::Ui) {
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
-    ui.add_space(6.0);
+    let page_start = ui.cursor().min;
+    let short = ui.ctx().content_rect().height() < 660.0;
+    ui.add_space(if short { 0.0 } else { 6.0 });
     theme::text(
         ui,
         gettext(locale, "Settings"),
-        theme::semibold(30.0),
+        theme::semibold(if short { 24.0 } else { 30.0 }),
         palette.text,
     );
-    ui.add_space(10.0);
+    ui.add_space(if short { 4.0 } else { 10.0 });
     #[cfg(feature = "demo")]
     if let Some(filter) = app.demo_settings_filter.take() {
         ui.data_mut(|data| data.insert_temp(egui::Id::unique(SETTINGS_FILTER_ID), filter));
@@ -276,7 +278,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         });
         ui.add_space(6.0);
-        settle(ui, area_id, area, &filter);
+        settle(ui, area_id, area, &filter, page_start);
         page(app, ui, &filter, area);
         return;
     }
@@ -306,17 +308,34 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             area = Some(picked);
             filter.clear();
         }
-        settle(ui, area_id, area, &filter);
+        settle(ui, area_id, area, &filter, page_start);
         ui.vertical(|ui| page(app, ui, &filter, area));
     });
 }
 
 /// Keeps what is chosen and typed for the next frame.
-fn settle(ui: &egui::Ui, id: egui::Id, area: Option<Area>, filter: &str) {
-    ui.data_mut(|data| {
+fn settle(ui: &egui::Ui, id: egui::Id, area: Option<Area>, filter: &str, top: egui::Pos2) {
+    let changed = ui.data_mut(|data| {
+        let switched = data
+            .get_temp::<Option<Area>>(id)
+            .is_some_and(|old| old != area);
         data.insert_temp(id, area);
-        data.insert_temp(egui::Id::unique(SETTINGS_FILTER_ID), filter.to_owned());
+        let last =
+            data.get_temp_mut_or_insert_with(egui::Id::unique(SETTINGS_FILTER_ID), String::new);
+        if last == filter {
+            switched
+        } else {
+            filter.clone_into(last);
+            true
+        }
     });
+    if changed && top.y < ui.clip_rect().top() {
+        ui.scroll_to_rect_animation(
+            egui::Rect::from_min_size(top, Vec2::ZERO),
+            Some(Align::Min),
+            egui::style::ScrollAnimation::none(),
+        );
+    }
 }
 
 /// The open area, or what matches the words typed, wherever it is.
@@ -330,10 +349,10 @@ fn page(app: &mut App, ui: &mut egui::Ui, filter: &str, area: Option<Area>) {
 
 /// The rail's width, the space beside it, and the narrowest page with room
 /// for it; a narrower one shows the areas as a row of buttons.
-const RAIL: f32 = 200.0;
+const RAIL: f32 = 268.0;
 const RAIL_HEIGHT: f32 = 380.0;
 const RAIL_GAP: f32 = 28.0;
-const RAIL_MIN_PAGE: f32 = 680.0;
+const RAIL_MIN_PAGE: f32 = RAIL + 480.0;
 
 /// A part of the settings, opened on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

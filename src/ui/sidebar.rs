@@ -721,12 +721,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     } else {
         0.0
     };
+    let mut page = super::topbar::least_width(ui.ctx());
+    if beside == 0.0 {
+        page = page.max(408.0);
+    }
     let fit = super::yielding_panel(
         ui,
         "sidebar",
         super::SIDEBAR_MIN_WIDTH..=600.0,
         app.settings.sidebar_width,
-        ui.available_width() - super::topbar::least_width(ui.ctx()) - beside,
+        ui.available_width() - page - beside,
     );
     let inner = Margin {
         left: 12,

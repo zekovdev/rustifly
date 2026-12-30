@@ -947,6 +947,7 @@ mod tests {
     #[test]
     fn a_restarted_explorer_gets_the_buttons_again() {
         let state = ThumbState {
+            locale: crate::i18n::Locale::English,
             has_track: true,
             playing: true,
             can_control: true,

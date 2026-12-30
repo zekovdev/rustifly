@@ -39,17 +39,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
         return;
     }
-    ui.add_space(6.0);
+    let short = ui.ctx().content_rect().height() < 660.0;
+    ui.add_space(if short { 0.0 } else { 6.0 });
     let greeting = crate::util::greeting(app.locale);
-    let size = if ui.available_width() < 520.0 {
+    let size = if short || ui.available_width() < 520.0 {
         28.0
     } else {
         34.0
     };
     theme::text(ui, greeting.as_ref(), theme::bold(size), palette.text);
-    ui.add_space(8.0);
+    ui.add_space(if short { 4.0 } else { 8.0 });
     let part = parts(app, ui);
-    ui.add_space(14.0);
+    ui.add_space(if short { 8.0 } else { 14.0 });
     // Another part's shelves come up softly instead of jumping in.
     let came = crate::motion::entrance(ui.ctx(), egui::Id::unique(("home-part", part)), 0.28);
     ui.scope(|ui| {
@@ -512,7 +513,9 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) -> Vec<Page> {
     } else {
         quick_access_tiles(app)
     };
-    let tile_height = if available >= FEATURE_MIN {
+    let tile_height = if ui.ctx().content_rect().height() < 660.0 {
+        60.0
+    } else if available >= FEATURE_MIN {
         TILE_HEIGHT + 6.0
     } else {
         TILE_HEIGHT

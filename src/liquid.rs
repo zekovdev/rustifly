@@ -155,7 +155,7 @@ impl Liquid {
         let now = ctx.input(|input| input.time);
         self.load(ctx, scene, palette, &material, now);
         let still = crate::motion::reduced(ctx);
-        if scene.moving && !still {
+        if scene.moving && !still && !scene.at_rest {
             let left = self
                 .stirred_at
                 .map_or(0.0, |at| momentum(now - at, material.settle));
@@ -173,7 +173,7 @@ impl Liquid {
                     self.clock += step * 0.07;
                 }
             }
-            if left > 0.0 && !scene.at_rest {
+            if left > 0.0 {
                 ctx.request_repaint_after(if remaining <= 0.001 {
                     FRAME
                 } else {
@@ -1163,6 +1163,56 @@ mod tests {
             before: frame.now,
             ..frame
         }));
+    }
+
+    #[test]
+    fn resting_playback_reuses_the_background_until_input_resumes() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let art = ArtLoader::new(
+            crate::http::plain_builder().no_proxy().build().unwrap(),
+            runtime.handle().clone(),
+            std::env::temp_dir(),
+        );
+        let ctx = Context::default();
+        let mut liquid = Liquid::default();
+        let mut frames = Vec::new();
+        for (time, at_rest) in [
+            (0.0, false),
+            (0.2, false),
+            (4.0, true),
+            (15.0, true),
+            (16.0, false),
+            (16.2, false),
+        ] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    liquid.paint(
+                        ui,
+                        &crate::skin::Skin::Aurora.palette(true),
+                        &Scene {
+                            art: &art,
+                            url: Some("fixture"),
+                            moving: true,
+                            at_rest,
+                            veiled: true,
+                            wash: None,
+                        },
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            frames.push(liquid.clock);
+        }
+        assert!(frames[1] > frames[0]);
+        assert_eq!(frames[3], frames[1]);
+        assert!(frames[5] > frames[3]);
     }
 
     #[test]

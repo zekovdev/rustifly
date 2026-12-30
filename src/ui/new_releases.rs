@@ -16,7 +16,12 @@ use super::widgets;
 pub fn page(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
-    if app.home.new_release_tracks.get().is_none() && !app.home.new_release_tracks.is_loading() {
+    if matches!(app.home.new_release_tracks, Loadable::NotLoaded)
+        && !matches!(
+            app.home.new_releases,
+            Loadable::Failed(_) | Loadable::Loading
+        )
+    {
         app.ensure_loaded(Page::NewReleases);
     }
     ui.add_space(12.0);

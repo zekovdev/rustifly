@@ -17,9 +17,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zekovdev/rustifly/releases/download/v3.0.1/rustifly-v3.0.1-x86_64-pc-windows-msvc.msi"><img src="docs/assets/images/windows.svg" width="175" alt="Download the Windows installer (13.70 MiB)"></a>
-  <a href="https://github.com/zekovdev/rustifly/releases/download/v3.0.1/rustifly-v3.0.1-x86_64-pc-windows-msvc.zip"><img src="docs/assets/images/portable.svg" width="131" alt="Download the portable ZIP (16.12 MiB)"></a><br>
-  <sub><a href="https://github.com/zekovdev/rustifly/releases/tag/v3.0.1">v3.0.1</a> &nbsp;·&nbsp; Windows x64 &nbsp;·&nbsp; Spotify Premium required</sub>
+  <a href="https://github.com/zekovdev/rustifly/releases/download/v3.0.2/rustifly-v3.0.2-x86_64-pc-windows-msvc.msi"><img src="docs/assets/images/windows.svg" width="175" alt="Download the Windows installer (13.69 MiB)"></a>
+  <a href="https://github.com/zekovdev/rustifly/releases/download/v3.0.2/rustifly-v3.0.2-x86_64-pc-windows-msvc.zip"><img src="docs/assets/images/portable.svg" width="131" alt="Download the portable ZIP (16.12 MiB)"></a><br>
+  <sub><a href="https://github.com/zekovdev/rustifly/releases/tag/v3.0.2">v3.0.2</a> &nbsp;·&nbsp; Windows x64 &nbsp;·&nbsp; Spotify Premium required</sub>
 </p>
 
 <p align="center">
@@ -34,13 +34,13 @@ https://github.com/user-attachments/assets/5422c0aa-6116-4d95-9e45-aa7e5db878cc
 
 <p align="center">
   <sub><a href="https://github.com/zekovdev/rustifly/releases/download/v3.0.1/Rustifly-demo.mp4">Demo MP4</a> &nbsp;·&nbsp;
-  <a href="https://github.com/zekovdev/rustifly/releases/tag/v3.0.1">What’s new</a> &nbsp;·&nbsp;
+  <a href="https://github.com/zekovdev/rustifly/releases/tag/v3.0.2">What’s new</a> &nbsp;·&nbsp;
   <a href="https://github.com/zekovdev/rustifly/issues/new/choose">Report a bug</a></sub>
 </p>
 
 <h2 align="center"><a name="start-listening"></a>Start listening</h2>
 
-1. **Get Rustifly.** Run the [Windows installer](https://github.com/zekovdev/rustifly/releases/download/v3.0.1/rustifly-v3.0.1-x86_64-pc-windows-msvc.msi) (13.70 MiB) or extract the entire [portable ZIP](https://github.com/zekovdev/rustifly/releases/download/v3.0.1/rustifly-v3.0.1-x86_64-pc-windows-msvc.zip) (16.12 MiB) and open `rustifly.exe`. If you’re on 2.x, install 3.0.1 manually. Windows may show a warning because the signing certificate is self-signed.
+1. **Get Rustifly.** Run the [Windows installer](https://github.com/zekovdev/rustifly/releases/download/v3.0.2/rustifly-v3.0.2-x86_64-pc-windows-msvc.msi) (13.69 MiB) or extract the entire [portable ZIP](https://github.com/zekovdev/rustifly/releases/download/v3.0.2/rustifly-v3.0.2-x86_64-pc-windows-msvc.zip) (16.12 MiB) and open `rustifly.exe`. If you’re on 2.x, install 3.0.2 manually. Windows may show a warning because the signing certificate is self-signed.
 2. **Connect Spotify.** With a Spotify Premium account, [create an app in the Spotify dashboard](https://developer.spotify.com/dashboard). Select **Web API** and add `http://127.0.0.1:8989/login` as the redirect URI.
 3. **Sign in.** Paste only the **Client ID** into Rustifly. Keep the client secret private. Finish signing in through your browser, then use the built-in player or choose **Set up Soloist** for lossless audio where available.
 
@@ -61,8 +61,8 @@ https://github.com/user-attachments/assets/5422c0aa-6116-4d95-9e45-aa7e5db878cc
 | **Studio** | Revisit your listening year, find a past play and use **Other versions** to find alternate editions by artist and title. |
 | **Library** | Pin albums, organize playlists in folders and drag tracks into place. Play local files from a folder you choose. |
 | **Discovery** | Filter Home by music or podcasts, browse genres, search with the command palette and see what friends are playing. |
-| **Playback** | Listen gaplessly, normalize volume, shuffle, repeat, start a song radio session or set a sleep timer. |
-| **Queue** | Choose what plays next, reorder tracks or try Smart Queue on your local queue. |
+| **Playback** | Listen gaplessly, normalize volume, shuffle, repeat, start a song radio session or set a sleep timer. Hold `Shift` and scroll over the volume slider for one-point adjustments. |
+| **Queue** | Reorder tracks, try Smart Queue on your local queue or save the current song and upcoming tracks as a private playlist. |
 | **Devices** | Play on your PC or control other devices with Spotify Connect. Google Cast and Sonos are supported too. |
 | **Desktop** | Switch themes, fonts and library layouts. Use media keys, the system tray, autostart and the command line. |
 

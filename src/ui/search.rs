@@ -59,11 +59,52 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             return;
         }
     };
-    if results.is_empty() && (local || pending || app.search.error.is_some()) {
-        return;
-    }
-    if results.is_empty() {
-        widgets::empty_state(
+    let songs_found = results
+        .tracks
+        .as_ref()
+        .is_some_and(|page| !page.items.is_empty());
+    let artists_found = results
+        .artists
+        .as_ref()
+        .is_some_and(|page| !page.items.is_empty());
+    let albums_found = results
+        .albums
+        .as_ref()
+        .is_some_and(|page| !page.items.is_empty());
+    let playlists_found = results
+        .playlists
+        .as_ref()
+        .is_some_and(|page| !page.items.is_empty());
+    let shows_found = results
+        .shows
+        .as_ref()
+        .is_some_and(|page| !page.items.is_empty());
+    let episodes_found = results
+        .episodes
+        .as_ref()
+        .is_some_and(|page| !page.items.is_empty());
+    let top = songs_found || artists_found || albums_found || playlists_found || shows_found;
+    let more = app.search.filter != SearchFilter::All && app.search.more.is_some();
+    let can_load = app.can_load_more_search().is_some();
+    match app.search.filter {
+        SearchFilter::All if top || episodes_found => {
+            if top {
+                all(app, ui, &results, songs_found);
+            }
+            if episodes_found {
+                theme::section_title(ui, &palette, &gettext(app.locale, "Episodes"));
+                ui.add_space(4.0);
+                episodes(app, ui, &results, 4);
+            }
+        }
+        SearchFilter::Songs if songs_found => songs(app, ui, &results),
+        SearchFilter::Artists if artists_found => artists_grid(app, ui, &results),
+        SearchFilter::Albums if albums_found => albums_grid(app, ui, &results),
+        SearchFilter::Playlists if playlists_found => playlists_grid(app, ui, &results),
+        SearchFilter::Podcasts if shows_found => shows_grid(app, ui, &results),
+        SearchFilter::Episodes if episodes_found => episodes(app, ui, &results, usize::MAX),
+        _ if local || pending || more || can_load || app.search.error.is_some() => {}
+        _ => widgets::empty_state(
             ui,
             &palette,
             Icon::Search,
@@ -71,27 +112,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             &gettext(app.locale, "No results for “{query}”")
                 .replace("{query}", &app.search.committed),
             &gettext(app.locale, "Check the spelling, or try fewer words."),
-        );
-        return;
+        ),
     }
-    match app.search.filter {
-        SearchFilter::All => all(app, ui, &results),
-        SearchFilter::Songs => songs(app, ui, &results),
-        SearchFilter::Artists => artists_grid(app, ui, &results),
-        SearchFilter::Albums => albums_grid(app, ui, &results),
-        SearchFilter::Playlists => playlists_grid(app, ui, &results),
-        SearchFilter::Podcasts => shows_grid(app, ui, &results),
-        SearchFilter::Episodes => episodes(app, ui, &results, usize::MAX),
+    if more {
+        widgets::loading_row(ui, &palette, app.locale);
     }
-    if app.search.filter != SearchFilter::All {
-        // Spotify answers a personal app ten of each kind at a time; a page
-        // filtered to one kind continues as it scrolls, as library lists do.
-        if app.search.more.is_some() {
-            widgets::loading_row(ui, &palette, app.locale);
-        }
-        let can_load = app.can_load_more_search().is_some();
-        widgets::load_more_when_near_end(ui, app, Page::Search, can_load);
-    }
+    widgets::load_more_when_near_end(ui, app, Page::Search, can_load);
 }
 
 fn recent_pages(app: &mut App, ui: &mut egui::Ui) {
@@ -238,7 +264,8 @@ fn genres(app: &mut App, ui: &mut egui::Ui) {
     let columns = match width {
         width if width >= 960.0 => 5,
         width if width >= 640.0 => 4,
-        _ => 2,
+        width if width >= 340.0 => 2,
+        _ => 1,
     };
     let side = (width - GAP * (columns as f32 - 1.0)) / columns as f32;
     let size = vec2(side, (side * 0.38).clamp(84.0, 136.0));
@@ -367,7 +394,7 @@ pub(super) fn rounded_fall(
     egui::Shape::mesh(mesh)
 }
 
-fn all(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {
+fn all(app: &mut App, ui: &mut egui::Ui, results: &SearchResults, songs_found: bool) {
     let palette = app.palette;
     let locale = app.locale;
     let query = app.search.committed.to_lowercase();
@@ -375,16 +402,10 @@ fn all(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {
         .artists
         .as_ref()
         .and_then(|page| page.items.first())
-        .filter(|artist| {
-            artist.name.to_lowercase() == query
-                || results.tracks.as_ref().is_none_or(|t| t.items.is_empty())
-        });
-    let top_art = app.art_px(TOP_RESULT_ART);
+        .filter(|artist| !songs_found || artist.name.to_lowercase() == query);
+    let compact = ui.ctx().content_rect().height() < 660.0;
+    let top_art = app.art_px(if compact { 80.0 } else { TOP_RESULT_ART });
     let wide = ui.available_width() > 720.0;
-    let songs_found = results
-        .tracks
-        .as_ref()
-        .is_some_and(|page| !page.items.is_empty());
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 24.0;
         let top_width = if wide && songs_found {
@@ -524,15 +545,6 @@ fn all(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {
     shelf_albums(app, ui, results);
     shelf_playlists(app, ui, results);
     shelf_shows(app, ui, results);
-    if results
-        .episodes
-        .as_ref()
-        .is_some_and(|page| !page.items.is_empty())
-    {
-        theme::section_title(ui, &palette, &gettext(locale, "Episodes"));
-        ui.add_space(4.0);
-        episodes(app, ui, results, 4);
-    }
 }
 
 enum TopResultSubtitle<'a> {
@@ -566,12 +578,17 @@ fn top_result(
     page: Page,
     menu: impl FnOnce(&mut fastframe_ui::MenuUi<'_>, &mut App),
 ) {
-    const PAD: f32 = 20.0;
+    let compact = ui.ctx().content_rect().height() < 660.0;
+    let pad = if compact { 12.0 } else { 20.0 };
+    const PLAY: f32 = 44.0;
     let palette = app.palette;
     let mut subtitle_clicked = false;
     let tint = app.tint_for(image);
     let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), TOP_RESULT_HEIGHT),
+        vec2(
+            ui.available_width(),
+            if compact { 104.0 } else { TOP_RESULT_HEIGHT },
+        ),
         Sense::click(),
     );
     if ui.is_rect_visible(rect) {
@@ -590,9 +607,10 @@ fn top_result(
         }
         // Beside its words the cover fills the card; a narrow card has it
         // smaller, so the name keeps its room.
-        let side = (rect.height() - 2.0 * PAD).min(rect.width() * 0.42);
+        let side =
+            (rect.height() - 2.0 * pad).min(rect.width() * if compact { 0.26 } else { 0.42 });
         let image_rect = Rect::from_min_size(
-            pos2(rect.left() + PAD, rect.center().y - side / 2.0),
+            pos2(rect.left() + pad, rect.center().y - side / 2.0),
             Vec2::splat(side),
         );
         let radius = if round {
@@ -610,11 +628,22 @@ fn top_result(
             if round { Icon::User } else { Icon::Music },
             Some(app.backend.art()),
         );
+        let action = if compact && play_uri.is_some() {
+            PLAY + pad
+        } else {
+            0.0
+        };
         let words = Rect::from_min_max(
-            pos2(image_rect.right() + PAD, image_rect.top()),
-            pos2(rect.right() - PAD, image_rect.bottom()),
+            pos2(image_rect.right() + pad, image_rect.top()),
+            pos2(rect.right() - pad - action, image_rect.bottom()),
         );
-        let size = if words.width() < 200.0 { 22.0 } else { 28.0 };
+        let size = if compact {
+            19.0
+        } else if words.width() < 200.0 {
+            22.0
+        } else {
+            28.0
+        };
         let name = crate::bidi::layout(
             ui.painter(),
             title,
@@ -626,8 +655,14 @@ fn top_result(
         );
         // The name, the line below it, and the play button read as one block.
         const LINE: f32 = 20.0;
-        const PLAY: f32 = 44.0;
-        let block = name.size().y + 6.0 + LINE + 16.0 + PLAY;
+        let block = name.size().y
+            + 6.0
+            + LINE
+            + if compact || play_uri.is_none() {
+                0.0
+            } else {
+                16.0 + PLAY
+            };
         let top = words.center().y - block / 2.0;
         let name_rect =
             Rect::from_min_size(pos2(words.left(), top), vec2(words.width(), name.size().y));
@@ -636,7 +671,11 @@ fn top_result(
             vec2(words.width(), LINE),
         );
         let play_rect = Rect::from_min_size(
-            pos2(words.left(), text_clip.bottom() + 16.0),
+            if compact {
+                pos2(rect.right() - pad - PLAY, rect.center().y - PLAY / 2.0)
+            } else {
+                pos2(words.left(), text_clip.bottom() + 16.0)
+            },
             Vec2::splat(PLAY),
         );
         ui.painter().galley(

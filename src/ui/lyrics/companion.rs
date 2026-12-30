@@ -57,7 +57,7 @@ pub(super) fn extra_line(app: &App, ui: &mut egui::Ui, now: &crate::app::NowPlay
         if now.playing
             && let Some(wait) = next_fill(line, until, at, crate::motion::reduced(ui.ctx()))
         {
-            ui.ctx().request_repaint_after(wait);
+            ui.ctx().request_repaint_after(wait.max(FILL_FRAME_BEHIND));
         }
     } else {
         ui.add(egui::Label::new(egui::RichText::new(&line.text).font(font).color(color)).wrap());
@@ -157,6 +157,7 @@ pub(in crate::ui) fn companion_window(app: &mut App, ctx: &egui::Context) {
                                 now.position_ms,
                                 crate::motion::reduced(ui.ctx()),
                             )
+                            .map(|wait| wait.max(FILL_FRAME_BEHIND))
                             .into_iter()
                             .chain(until.map(|at| {
                                 std::time::Duration::from_millis(

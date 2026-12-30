@@ -72,7 +72,9 @@ from the feed behind the bell in Spotify's own apps when local playback is
 set up; reading it there does not mark anything as seen in Spotify. Without
 local playback, or when that feed cannot be read, the shelf asks the Web API
 for the newest albums and singles of up to 50 of the artists you follow
-instead. The shelf stays hidden when there are no releases.
+instead. The shelf stays hidden when there are no releases. If the page
+cannot load the releases or their songs, use **Retry** to request them again.
+Leaving the error on screen does not keep sending requests.
 
 In Discover Weekly and Spotify's other playlists, a song's menu offers
 **Hide in this playlist**, as Spotify's apps do. A hidden song stays in the
@@ -231,6 +233,7 @@ Click the cover at the top of a playlist, album, artist, or podcast page to
 see it enlarged, at the largest size Spotify has. Click anywhere or press
 `Esc` to return to the page.
 
+
 ## Links in playlist descriptions
 
 Links in a playlist's description stand out from the rest of it and can be
@@ -240,7 +243,7 @@ a web link opens in your browser.
 ## Release dates
 
 Hover over the year at the top of an album, single or EP page to see its full release
-date, like "Oct 5, 2026". Spotify knows some releases only to the year, for
+date, like "Oct 5, 2026". Spotify knows some releases only to the year, for 
 those, hovering will just show the year.
 
 ## Refreshing a playlist
@@ -344,8 +347,10 @@ The default local output smooths volume and mute changes over 30 ms. Explicit
 track changes and play/pause/stop use nominal 50 ms fades. Stopping can shorten
 the fade to the queued audio. Natural track transitions remain gapless.
 
-Left and right arrows adjust a focused volume slider by five percentage
-points, or the seek slider by one percent of the song. Screen readers can
+Scroll over the volume slider to adjust the level by three percentage points
+per wheel notch. Hold `Shift` for one point at a time. Left and right arrows
+on a focused volume slider change it by five points, or one with `Shift`.
+On the seek slider, the arrows move by one percent of the song. Screen readers can
 also read and set these sliders' values. `Ctrl+F` (`Cmd+F` on macOS) focuses
 search and selects the current query, so typing replaces it. Since 0.9.0,
 `Space` plays or pauses the current song even when a song row or control has
@@ -357,6 +362,9 @@ The Winamp mini player does not yet have equivalent accessibility coverage.
 
 ## Keyboard shortcuts
 
+Press `Ctrl+/` or `?` to see the shortcuts in your language. On macOS use
+`Cmd+/`. Scroll through the list to see more commands.
+
 | Shortcut | What it does |
 | --- | --- |
 | `Space` | Play or pause |
@@ -367,9 +375,9 @@ The Winamp mini player does not yet have equivalent accessibility coverage.
 | `B` | Like or unlike the playing song |
 | `S` / `R` | Shuffle / cycle repeat |
 | `Q` | Queue panel, or the queue column in full screen |
+| `L` | Show or hide the lyrics panel |
 | `F` | Enter or leave full screen lyrics |
-| `V` | Full screen lyrics: MilkDrop or the cover's art behind the words |
-| `N` / `P` | Full screen lyrics: next or previous MilkDrop preset |
+| `Alt+−` / `Alt++` / `Alt+0` | Show lyrics later, earlier or at their original timing |
 | `Ctrl+F` or `/` | Search |
 | `Ctrl+B` | Show or hide the sidebar |
 | `Ctrl+K` | Go to a page, one of your playlists, or a recent search |
@@ -384,7 +392,6 @@ The Winamp mini player does not yet have equivalent accessibility coverage.
 | `Shift+Q` | Add the selected songs to the queue, or show the queue if none are selected |
 | `Shift+N` | Play the selected songs next, on this computer |
 | `Ctrl+M` | Mini player |
-| `Ctrl+Shift+K` | MilkDrop |
 | `Ctrl+,` | Settings |
 | `Ctrl+/` or `?` | All shortcuts |
 | `Ctrl+Q` | Quit |
@@ -509,7 +516,7 @@ Gear Lever work as well, from the update information inside it.
 Select **By You** under Playlists to show only playlists owned by your signed-in
 account, alongside Liked Songs. Followed playlists and collaborative playlists
 owned by someone else are hidden, including pinned ones. The selected sort still
-applies. In text search and sorts that do not support folders, the playlists are shown
+applies. In text search and sorts that do not support folders, the playlists are shown 
 in a flat list. In sorts that do support folders, folders stay in place with only your
 playlists inside: folders left empty are hidden, counts show your playlists,
 and collapsed folders stay collapsed. Turn By You off to restore the full list.
@@ -560,26 +567,6 @@ has no place in Spotify's playlist tree. Returning to **Local custom order**
 restores its saved position. Dragging a song onto Liked Songs still saves that
 song, wherever the row sits.
 
-**Player bar visualizer** in **Settings > Appearance** shows the song moving
-behind the player bar's controls: **Spectrum** draws glowing bars from bass
-to treble with peaks that hang and fall, and **Waveform** draws the sound's
-wave as a glowing line. With **Colour from album art** on, both sweep from
-bass to treble across up to four colours read from the cover, its hues first
-and its greys after, so a black and white cover moves in grey; with it off,
-they take the accent colour. It follows the equalizer, not the volume, and moves only while the
-song plays on this computer. It is off by default. Clicking the player
-bar's empty space switches it, as Winamp's visualizer did: off, then
-Spectrum, then Waveform, then off again. **Frame rate** in **Settings >
-Appearance** sets how often it and the mini player's analyser draw: 30, 60
-(the default), the rate of the screen showing the window, or Uncapped,
-which follows the display. They draw at half that rate while Rustifly's
-window is out of focus, at most 30 frames a second while the system saves
-energy, and not at all while nobody can see the window: minimised, in the
-tray, with the display off or the screen locked. Toasts fade at the same
-rate, and ask for no frames between their fades. MilkDrop has its own frame
-rate. Disable **Click player bar to change
-visualizer** in **Settings > Appearance** to prevent accidental changes.
-
 Rustifly follows the system when it asks for less motion: **Animation
 effects** turned off in Windows, **Reduce motion** on macOS, or GNOME's
 **Animations** turned off. Its animations then show where they end at once:
@@ -620,7 +607,8 @@ Since 0.8.0, hovering Rustifly's taskbar button offers **Previous**,
 **Play/Pause**, and **Next** beneath its window preview. They control the same
 playing device as the player bar, update immediately, and are disabled when
 there is no song or the device refuses controls. The icons follow the system
-appearance and display scaling.
+appearance and display scaling. The button labels follow the language you
+choose in Rustifly, even while the same song is playing.
 
 Since 0.8.0, clicking or double-clicking the Windows tray icon shows
 and raises Rustifly. Use **Show or hide Rustifly** in the tray menu to hide
@@ -698,10 +686,8 @@ The bar stays above the page. Library, Queue and Lyrics keep their full height.
 When the window narrows, Library, Queue and Lyrics give up width before the
 top bar runs out of room, and return to the widths you chose once it widens.
 With Queue or Lyrics open, the window reserves room for them beside the page,
-but limits that minimum width to fit the current monitor. When a narrow display
-leaves too little room, the top bar leaves out what does not fit, starting with
-Settings, MilkDrop and Listening activity. Settings stays in the account menu,
-MilkDrop keeps its shortcut, and closing a panel brings the buttons back.
+but limits that minimum width to fit the current monitor. The Library narrows temporarily to leave space for the main page.
+Closing a panel or widening the window restores the previous size.
 Moving between displays also updates the minimum for that display's scaling.
 On Windows, reopening the window uses the destination display's scaling
 so a higher scale on the primary display does not enlarge the saved size.
@@ -953,20 +939,10 @@ the middle of the screen. The song's title under the cover opens its album,
 and an artist's name opens that artist's page, the same as on the player bar;
 the full screen gives way to the page you chose.
 
-Press **V** in full screen lyrics, or click anywhere that isn't a line of
-lyrics or a control, to put MilkDrop behind the words instead of the cover's
-art, and do the same again to bring the art back; Rustifly remembers which you
-chose. **N** and **P** change the preset there. The picture is dimmed as far as
-it takes to keep the words clear, and holds still while the music is paused.
-It uses the presets you have: with none, the art stays. It follows the sound
-after the equalizer and before the volume, like every visualizer.
-
-Click the album art in full screen lyrics to leave MilkDrop alone on the
-screen, edge to edge and at full brightness, even if it was off. Move the mouse
-to see the player's controls for a few seconds; the cursor hides with them.
-Any other click brings everything back as it was, and **Esc** leaves full
-screen. **V**, **N** and **P** still work. A song with no art, or a computer
-with no MilkDrop to show, stays as it is.
+During local playback, the full-screen cover can show a small row of
+level bars along its lower edge. Reduced motion turns these bars off.
+The **Follow** button in the lyrics panel has its own space below the
+words while you scroll by hand.
 
 Since 0.10.0, quitting while lyrics are full screen no longer leaves
 the next launch stuck in full screen: the window returns to its previous size.

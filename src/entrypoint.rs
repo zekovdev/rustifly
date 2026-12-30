@@ -664,8 +664,6 @@ pub(crate) fn run() -> eframe::Result<()> {
         let options = profile_options(options, window_file.clone());
         #[cfg(windows)]
         let thumbbar_enabled = desktop_surfaces && options.viewport.taskbar != Some(false);
-        #[cfg(target_os = "linux")]
-        let hide_from_taskbar = options.viewport.taskbar == Some(false);
         // Without the wgpu feature OpenGL is the only renderer, so there is
         // one try and each of these is asked for once. When it cannot draw,
         // fastframe-graphics says why in a native dialog rather than letting

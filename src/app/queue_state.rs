@@ -283,20 +283,21 @@ impl App {
 
     /// Current and upcoming track URIs, deduplicated in playback order.
     pub fn queue_playlist_uris(&self) -> Vec<String> {
+        let current = self.reading_now();
         let mut seen = std::collections::HashSet::new();
-        let mut uris = Vec::new();
-        let queued = self.queue.get();
-        let rows = self.now_playing().map(|now| now.uri).into_iter().chain(
-            queued
-                .iter()
-                .flat_map(|queue| queue.queue.iter().map(|item| item.uri().to_string())),
-        );
-        for uri in rows {
-            if seen.insert(uri.clone()) {
-                uris.push(uri);
-            }
-        }
-        uris
+        current
+            .as_deref()
+            .map(|now| now.uri.as_str())
+            .into_iter()
+            .chain(
+                self.queue
+                    .get()
+                    .into_iter()
+                    .flat_map(|queue| queue.queue.iter().map(PlayableItem::uri)),
+            )
+            .filter(|&uri| seen.insert(uri))
+            .map(str::to_owned)
+            .collect()
     }
 
     /// Name for a playlist created from the queue.

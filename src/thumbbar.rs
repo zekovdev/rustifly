@@ -67,6 +67,7 @@ pub enum Icon {
 /// The playing state the toolbar draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ThumbState {
+    pub locale: crate::i18n::Locale,
     /// Whether anything is playing or paused at all.
     pub has_track: bool,
     pub playing: bool,
@@ -77,11 +78,11 @@ pub struct ThumbState {
 }
 
 /// One button, as the toolbar should show it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Button {
     pub id: u32,
     pub icon: Icon,
-    pub tip: &'static str,
+    pub tip: std::borrow::Cow<'static, str>,
     pub enabled: bool,
 }
 
@@ -95,7 +96,7 @@ pub fn buttons(state: &ThumbState) -> [Button; COUNT] {
         Button {
             id: ID_PREVIOUS,
             icon: Icon::Previous,
-            tip: "Previous",
+            tip: crate::i18n::gettext(state.locale, "Previous"),
             enabled: transport,
         },
         Button {
@@ -105,13 +106,17 @@ pub fn buttons(state: &ThumbState) -> [Button; COUNT] {
             } else {
                 Icon::Play
             },
-            tip: if state.playing { "Pause" } else { "Play" },
+            tip: if state.playing {
+                crate::i18n::gettext(state.locale, "Pause")
+            } else {
+                crate::i18n::gettext(state.locale, "Play")
+            },
             enabled: transport,
         },
         Button {
             id: ID_NEXT,
             icon: Icon::Next,
-            tip: "Next",
+            tip: crate::i18n::gettext(state.locale, "Next"),
             enabled: transport,
         },
     ]

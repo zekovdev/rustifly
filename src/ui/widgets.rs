@@ -481,10 +481,10 @@ pub fn paint_shadow(ui: &Ui, palette: &Palette, rect: Rect, radius: f32) {
         return;
     }
     let shadow = egui::epaint::Shadow {
-        offset: [0, 10],
-        blur: 28,
+        offset: [0, 5],
+        blur: 18,
         spread: 0,
-        color: Color32::from_black_alpha(120),
+        color: Color32::from_black_alpha(78),
     };
     ui.painter()
         .add(shadow.as_shape(rect, CornerRadius::same(radius as u8)));
@@ -4002,22 +4002,19 @@ pub fn thin_slider_at(
         ui.data_mut(|data| data.remove::<f32>(id));
         event = SliderEvent::Committed(v);
     }
+    let shift = wheel_step.is_some() && ui.input(|i| i.modifiers.shift);
     if let Some(step) = wheel_step
         && response.enabled()
     {
-        let step = if ui.input(|i| i.modifiers.shift) {
-            step * 0.2
-        } else {
-            step
-        };
         let notches = wheel_notches(ui, &response);
         if notches != 0 {
+            let step = if shift { step.min(0.01) } else { step };
             event = SliderEvent::Committed((value + step * notches as f32).clamp(0.0, 1.0));
         }
     }
     // Keep the five-point keyboard and accessibility increment independent
     // of high-resolution wheel scrolling.
-    let step = if wheel_step.is_some() && !ui.input(|i| i.modifiers.shift) {
+    let step = if wheel_step.is_some() && !shift {
         0.05
     } else {
         0.01
@@ -4334,7 +4331,10 @@ pub fn search_field(
         .paint_at(ui, icon_rect);
     let field_rect = Rect::from_min_max(
         pos2(rect.left() + 34.0, rect.top() + 1.0),
-        pos2(rect.right() - 30.0, rect.bottom() - 1.0),
+        pos2(
+            rect.right() - if text.is_empty() { 10.0 } else { 30.0 },
+            rect.bottom() - 1.0,
+        ),
     );
     let mut child = ui.new_child(
         UiBuilder::new()

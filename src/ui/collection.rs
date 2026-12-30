@@ -108,8 +108,9 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
         .and_then(|uri| app.softened_covers.texture(ui.ctx(), &art, uri));
     let width = ui.available_width();
     let compact = width < 360.0;
-    let cover_size = hero_cover_size(width);
-    ui.add_space(if compact { 4.0 } else { 12.0 });
+    let short = ui.ctx().content_rect().height() < 660.0;
+    let cover_size = hero_cover_size(width).min(if short { 104.0 } else { HERO_ART });
+    ui.add_space(if compact || short { 4.0 } else { 12.0 });
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = if compact {
             12.0
@@ -179,7 +180,11 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
                 }));
             }
         }
-        let radius = if hero.round { rect.width() / 2.0 } else { 8.0 };
+        let radius = if hero.round {
+            rect.width() / 2.0
+        } else {
+            palette.material().cover_radius
+        };
         widgets::paint_shadow(ui, &palette, rect, radius);
         if hero.liked {
             super::sidebar::liked_cover(ui, rect, radius);
@@ -210,8 +215,10 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
             ui.add_space(cover_size * 0.08);
             let mut size: f32 = if compact {
                 24.0
+            } else if short {
+                30.0
             } else if cover_size > 200.0 {
-                56.0
+                48.0
             } else {
                 40.0
             };
@@ -247,7 +254,7 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
     if compact {
         hero_details(app, ui, &hero);
     }
-    ui.add_space(if width < 600.0 { 8.0 } else { 20.0 });
+    ui.add_space(if width < 600.0 || short { 8.0 } else { 20.0 });
 }
 
 fn hero_cover_size(width: f32) -> f32 {
@@ -3297,6 +3304,7 @@ pub fn playlist(app: &mut App, ui: &mut egui::Ui, id: &str) {
                         "Rustifly will reconnect automatically when your connection returns.",
                     ),
                 );
+                app.playlist_pages.insert(id.to_string(), page);
                 return;
             }
             let count = page
@@ -3625,6 +3633,7 @@ pub fn album(app: &mut App, ui: &mut egui::Ui, id: &str) {
                         "Rustifly will reconnect automatically when your connection returns.",
                     ),
                 );
+                app.album_pages.insert(id.to_string(), page);
                 return;
             }
             app.actions
@@ -4023,6 +4032,7 @@ fn liked_rows(app: &mut App) -> (Arc<Vec<TableItem>>, Arc<Vec<usize>>) {
     if let Some(cached) = app.table_rows.get_mut(&page) {
         cached.playlist_positions = Some(Arc::clone(&positions));
         cached.playlist_raw_count = from_top;
+        cached.playlist_duration_ms = total_duration(&items);
     }
     (items, positions)
 }
@@ -4051,6 +4061,7 @@ fn extend_liked_rows(app: &mut App, revision: u64, names: u64) -> Option<LikedRo
     let positions = cached.playlist_positions.as_mut()?;
     Arc::make_mut(positions).splice(held..held, held..from_top);
     let positions = Arc::clone(positions);
+    cached.playlist_duration_ms += total_duration(&rows);
     Arc::make_mut(&mut cached.items).splice(held..held, rows);
     cached.playlist_raw_count = from_top;
     cached.generation = revision;
@@ -4084,7 +4095,11 @@ pub fn liked(app: &mut App, ui: &mut egui::Ui) {
         .unwrap_or_default();
     let locale = app.locale;
     let count_text = if app.library.liked.is_complete() {
-        songs_and_duration(locale, total, total_duration(&items))
+        songs_and_duration(
+            locale,
+            total,
+            app.table_rows[&Page::LikedSongs].playlist_duration_ms,
+        )
     } else {
         song_count(locale, total)
     };
@@ -4147,17 +4162,17 @@ pub fn liked(app: &mut App, ui: &mut egui::Ui) {
         actions_row(app, ui, actions, Some(&mut filter));
     }
     ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
-    let uris: Arc<[String]> = items
-        .iter()
-        .map(|(item, _, _)| item.uri().to_string())
-        .collect::<Vec<_>>()
-        .into();
     let context = match collection_uri {
         Some(uri) => RowContext::Context {
             uri,
             editable_playlist: None,
         },
-        None => RowContext::Uris(uris),
+        None => RowContext::Uris(
+            items
+                .iter()
+                .map(|(item, _, _)| item.uri().to_string())
+                .collect(),
+        ),
     };
     let loading = app.library.liked.loading;
     let error = app.library.liked.error.clone();
@@ -4765,6 +4780,46 @@ mod tests {
             "missing artwork keeps its placeholder"
         );
         assert_eq!(images.thumbnail, None);
+    }
+
+    #[test]
+    fn offline_empty_collections_keep_their_loaded_pages() {
+        let mut app = test_app();
+        app.backend.set_offline(true);
+        app.network_reachable = false;
+        app.playlist_pages.insert(
+            "list".into(),
+            PlaylistPage {
+                playlist: Loadable::Loaded(Playlist::default()),
+                filter: "Live".into(),
+                generation: 7,
+                ..Default::default()
+            },
+        );
+        app.album_pages.insert(
+            "album".into(),
+            crate::model::AlbumPage {
+                album: Loadable::Loaded(Album::default()),
+                generation: 8,
+                ..Default::default()
+            },
+        );
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        theme::apply(&ctx, &app.palette);
+        for _ in 0..2 {
+            let mut frame = ctx.run_ui(Default::default(), |ui| {
+                playlist(&mut app, ui, "list");
+                album(&mut app, ui, "album");
+            });
+            frame.textures_delta.clear();
+            assert_eq!(app.playlist_pages["list"].generation, 7);
+            assert_eq!(app.playlist_pages["list"].filter, "Live");
+            assert!(app.playlist_pages["list"].playlist.get().is_some());
+            assert_eq!(app.album_pages["album"].generation, 8);
+            assert!(app.album_pages["album"].album.get().is_some());
+        }
+        app.backend.shutdown();
     }
 
     #[test]

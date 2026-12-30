@@ -69,7 +69,7 @@ Rustifly has a limited scope:
   [Soloist player](../_reference/soloist.md), which uses Spotify's own implementation with
   lossless support, and shows the audio format Soloist reports.
   Rustifly's [private audio routes](../_reference/soloist.md#playback-and-current-limits)
-  provide EQ and visualizers on Linux and Mac, and visualizers on Windows.
+  process Soloist separately from the other apps on your computer.
 - No video podcasts or social features.
 - Changes at Spotify can briefly interrupt features until an update.
 

@@ -189,7 +189,7 @@ impl Stream {
         } else {
             self.bitrate
         };
-        (bits + 500) / 1000
+        ((u64::from(bits) + 500) / 1000) as u32
     }
 
     pub fn bit_depth(&self) -> Option<u8> {
@@ -322,6 +322,21 @@ mod tests {
         assert_eq!(flac.gain_db, Some(-5.038745));
         assert_eq!(flac.normalization, "album");
         assert!(flac.lossless());
+    }
+
+    #[test]
+    fn bitrates_round_without_overflow() {
+        let mut stream = Stream {
+            bitrate: u32::MAX,
+            ..Stream::default()
+        };
+        assert_eq!(stream.kbps(), 4_294_967);
+        stream.average_bitrate = 1499;
+        assert_eq!(stream.kbps(), 1);
+        stream.average_bitrate = 1500;
+        assert_eq!(stream.kbps(), 2);
+        stream.average_bitrate = u32::MAX;
+        assert_eq!(stream.kbps(), 4_294_967);
     }
 
     #[test]

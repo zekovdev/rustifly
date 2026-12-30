@@ -304,15 +304,24 @@ fn estimate_line(
     })
 }
 
-/// How often a word that is filling is drawn again at the most.
-const FILL_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
+/// How often a word that is filling is drawn again at the most: every refresh
+/// of a display of up to 150 Hz and every other one of a faster display, like
+/// the spinner. A little shorter than the frame it stands for.
+const FILL_FRAME: std::time::Duration = std::time::Duration::from_micros(6_500);
 
-/// The steps a word fills in: a held one moves slowly and needs fewer frames.
-const FILL_STEPS: u32 = 100;
+/// The same while another window is in front, and for the lyrics' own window.
+const FILL_FRAME_BEHIND: std::time::Duration = std::time::Duration::from_millis(16);
 
-/// How long one step of a word sung for `length_ms` stays the same.
-fn fill_frame(length_ms: u32) -> std::time::Duration {
-    std::time::Duration::from_millis(u64::from(length_ms / FILL_STEPS).min(66)).max(FILL_FRAME)
+/// The steps a letter fills in, each a fraction of a pixel wide. The soft edge
+/// is many pixels wide, so more frames than this cannot be told apart.
+const LETTER_STEPS: u64 = 32;
+
+/// How long one step of a word of `letters` sung for `length_ms` stays the
+/// same: a held one moves slowly and needs fewer frames.
+fn fill_frame(length_ms: u32, letters: usize) -> std::time::Duration {
+    let steps = LETTER_STEPS * letters.max(1) as u64;
+    std::time::Duration::from_micros(u64::from(length_ms) * 1_000 / steps)
+        .clamp(FILL_FRAME, std::time::Duration::from_millis(66))
 }
 
 /// How long until `line` looks different at `position_ms`: a frame while a
@@ -334,7 +343,8 @@ fn next_fill(
             let word = &line.words[index];
             // A stamp with no word after it only ends the word before.
             let sung = line.text.get(word.start..line.word_end(index));
-            if sung.is_none_or(|sung| sung.trim().is_empty()) {
+            let letters = sung.map_or(0, |sung| sung.trim().chars().count());
+            if letters == 0 {
                 return None;
             }
             if position_ms <= word.at_ms {
@@ -344,7 +354,7 @@ fn next_fill(
             } else {
                 {
                     let until = word_until(line, index, until_ms, reduced);
-                    (position_ms < until).then(|| fill_frame(until - word.at_ms))
+                    (position_ms < until).then(|| fill_frame(until - word.at_ms, letters))
                 }
             }
         })
@@ -371,7 +381,14 @@ fn repaint_while_filling(
     let filling = active
         .filter(|_| sung_in_view)
         .and_then(|index| lyrics.lines.get(index))
-        .and_then(|line| next_fill(line, next_at, now.position_ms, crate::motion::reduced(ctx)));
+        .and_then(|line| next_fill(line, next_at, now.position_ms, crate::motion::reduced(ctx)))
+        .map(|wait| {
+            if app.motion_fps() == Some(0) {
+                wait
+            } else {
+                wait.max(FILL_FRAME_BEHIND)
+            }
+        });
     // The next line's first word fills from its start, so be there for it.
     let gap = active
         .and_then(|index| lyrics.lines.get(index))
@@ -381,16 +398,7 @@ fn repaint_while_filling(
         std::time::Duration::from_millis(u64::from(at.saturating_sub(now.position_ms)) + 1)
     });
     if let Some(wait) = [filling, next_line, gap].into_iter().flatten().min() {
-        // Let v-sync choose the cadence only while a word actually moves.
-        if filling == Some(FILL_FRAME)
-            && wait == FILL_FRAME
-            && app.motion_fps() == Some(0)
-            && !crate::motion::reduced(ctx)
-        {
-            ctx.request_repaint();
-        } else {
-            ctx.request_repaint_after(wait);
-        }
+        ctx.request_repaint_after(wait);
     }
 }
 
@@ -630,7 +638,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
             );
             return;
         }
-        Loadable::Loaded(Some(lyrics)) => lyrics.clone(),
+        Loadable::Loaded(Some(lyrics)) => lyrics,
     };
 
     let offset = if lyrics.synced {
@@ -650,13 +658,20 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
     let font = theme::bold(size);
     let wrap = (ui.available_width() - 20.0).max(80.0);
     let animation = crate::motion::scroll(ui.ctx(), 0.5);
-    let viewport = ui.available_rect_before_wrap();
+    let room = ui.available_rect_before_wrap();
+    let mut viewport = room;
+    let manual = !app.lyrics_following;
+    if manual {
+        viewport.max.y -= 60.0_f32.min(room.height().max(0.0) * 0.5);
+    }
     ui.spacing_mut().scroll.fade.strength = 0.0;
     let mut sung_in_view = false;
     let scroll = crate::autoscroll::show(
         ui,
         "lyrics-scroll",
-        egui::ScrollArea::vertical().auto_shrink([false, false]),
+        egui::ScrollArea::vertical()
+            .max_height(viewport.height())
+            .auto_shrink([false, false]),
         egui::Vec2b::new(false, true),
         |ui| {
             // Before the first line there is nothing to highlight, so the
@@ -824,7 +839,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
         },
     );
     crate::autoscroll::lyrics(ui, scroll.id);
-    repaint_while_filling(ui.ctx(), app, &now, &lyrics, active, sung_in_view);
+    repaint_while_filling(ui.ctx(), app, &now, lyrics, active, sung_in_view);
     // Scrolling by hand means the reader wants to look elsewhere; the
     // Follow button in the header picks the song back up.
     if ui.rect_contains_pointer(scroll.inner_rect)
@@ -833,8 +848,8 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
         app.lyrics_following = false;
     }
     app.lyrics_line_shown = Some(position);
-    if !app.lyrics_following {
-        follow_button(app, ui, scroll.inner_rect);
+    if manual && !app.lyrics_following {
+        follow_button(app, ui, room);
     }
 }
 
@@ -877,7 +892,7 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
             let phase = if crate::motion::reduced(ui.ctx()) {
                 0.0
             } else {
-                app.now_playing()
+                app.reading_now()
                     .map_or(0.0, |song| (song.position_ms as f32 * 0.00029).sin())
             };
             let focus = rect.lerp_inside(egui::vec2(0.23 + phase * 0.042, 0.39));
@@ -896,7 +911,7 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
                     .gamma_multiply(0.25),
             );
             let top = theme::titlebar_inset(ui.ctx()) + 19.0;
-            if app.now_playing().is_some() && rect.width() >= COVER_BESIDE_MIN_WIDTH {
+            if rect.width() >= COVER_BESIDE_MIN_WIDTH && app.reading_now().is_some() {
                 with_cover(app, ui, rect, top);
                 return;
             }
@@ -1258,9 +1273,12 @@ fn bloom(ui: &egui::Ui, center: egui::Pos2, radii: egui::Vec2, color: Color32) {
     const SIDES: u32 = 32;
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(center, color);
+    let lower = radii.y.min((ui.max_rect().bottom() - center.y).max(0.0));
     for n in 0..SIDES {
         let dir = egui::Vec2::angled(n as f32 * std::f32::consts::TAU / SIDES as f32);
-        mesh.colored_vertex(center + radii * dir, Color32::TRANSPARENT);
+        let height = if dir.y > 0.0 { lower } else { radii.y };
+        let offset = egui::vec2(radii.x * dir.x, height * dir.y);
+        mesh.colored_vertex(center + offset, Color32::TRANSPARENT);
         mesh.add_triangle(0, n + 1, 1 + (n + 1) % SIDES);
     }
     ui.painter().add(mesh);
@@ -1544,7 +1562,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
             );
             return;
         }
-        Loadable::Loaded(Some(lyrics)) => lyrics.clone(),
+        Loadable::Loaded(Some(lyrics)) => lyrics,
     };
 
     let offset = if lyrics.synced {
@@ -1559,10 +1577,11 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
     let position = lyrics_position(lyrics.synced, active, now.position_ms, now.duration_ms);
     // A Follow click resets the remembered position after drawing. Other frames
     // record the shown position before any line-click action restores following.
-    if !app
-        .actions
-        .iter()
-        .any(|action| matches!(action, Action::FollowLyrics))
+    if app.lyrics_line_shown != Some(position)
+        && !app
+            .actions
+            .iter()
+            .any(|action| matches!(action, Action::FollowLyrics))
     {
         app.actions.push(Action::LyricsLineShown(position));
     }
@@ -1763,7 +1782,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                 next - now.position_ms,
             )));
     }
-    repaint_while_filling(ui.ctx(), app, &now, &lyrics, active, sung_in_view);
+    repaint_while_filling(ui.ctx(), app, &now, lyrics, active, sung_in_view);
 }
 
 #[cfg(test)]
@@ -1826,6 +1845,43 @@ mod tests {
     }
 
     use super::fullscreen_content_width;
+
+    #[test]
+    fn fullscreen_light_reaches_transparency_before_the_player_edge() {
+        let ctx = egui::Context::default();
+        for size in [egui::vec2(760.0, 424.0), egui::vec2(1280.0, 704.0)] {
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    ..Default::default()
+                },
+                |ui| {
+                    for (x, y, radius) in [(0.23, 0.39, 0.66), (0.87, 0.775, 0.56)] {
+                        super::bloom(
+                            ui,
+                            rect.lerp_inside(egui::vec2(x, y)),
+                            size * radius,
+                            egui::Color32::WHITE,
+                        );
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            let mut lights = 0;
+            for shape in output.shapes {
+                if let egui::Shape::Mesh(mesh) = shape.shape {
+                    lights += 1;
+                    assert_eq!(mesh.vertices[0].color, egui::Color32::WHITE);
+                    for vertex in &mesh.vertices[1..] {
+                        assert_eq!(vertex.color, egui::Color32::TRANSPARENT);
+                        assert!(vertex.pos.y <= rect.bottom() + 0.01, "{:?}", vertex.pos);
+                    }
+                }
+            }
+            assert_eq!(lights, 2);
+        }
+    }
 
     /// The room past the last line is only what the centre of the line being
     /// sung still needs to reach its place: none when the lines below already
@@ -1997,15 +2053,27 @@ mod tests {
         let at = |position| super::next_fill(&lines[0], Some(40_000), position, false);
         // The line has started and its first word has not.
         assert_eq!(at(10_000), Some(ms(1_001)));
-        assert_eq!(at(11_500), Some(super::FILL_FRAME));
-        assert_eq!(at(12_500), Some(super::FILL_FRAME));
+        let step = |letters| Some(super::fill_frame(1_000, letters));
+        assert_eq!(at(11_500), step(3));
+        assert_eq!(at(12_500), step(3));
         // Stamped silence between two words.
         assert_eq!(at(13_500), Some(ms(1_501)));
-        assert_eq!(at(15_500), Some(super::FILL_FRAME));
+        assert!(at(15_500).is_some_and(|wait| wait <= ms(66)));
         // The last word does not fill through the break that follows.
         assert_eq!(at(16_500), None);
         assert_eq!(at(30_000), None);
         assert_eq!(super::next_fill(&lines[1], None, 41_000, false), None);
+    }
+
+    /// The faster a word's edge moves, the more frames it gets, up to the
+    /// most the display is asked for.
+    #[test]
+    fn a_word_is_drawn_as_often_as_its_edge_visibly_moves() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(super::fill_frame(200, 6), super::FILL_FRAME);
+        assert_eq!(super::fill_frame(1_280, 4), ms(10));
+        assert_eq!(super::fill_frame(60_000, 2), ms(66));
+        assert_eq!(super::fill_frame(0, 0), super::FILL_FRAME);
     }
 
     /// With less motion asked for, a word lights up whole as it is reached,

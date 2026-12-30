@@ -2051,6 +2051,152 @@ mod tests {
         (ctx, app)
     }
 
+    #[cfg(feature = "demo")]
+    #[test]
+    fn pre_save_button_uses_the_current_look_in_light_and_dark_windows() {
+        let (ctx, mut app) = accessible_app("pre-save-palette");
+        apply_flags(&mut app, Some("prerelease"), Some("focus"));
+        for skin in crate::skin::Skin::ALL {
+            for theme in [
+                crate::settings::ThemeChoice::Light,
+                crate::settings::ThemeChoice::Dark,
+            ] {
+                app.settings.skin = skin;
+                app.settings.theme = theme;
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1280.0, 800.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| app.frame_ui(ui),
+                );
+                output.textures_delta.clear();
+                let button = output
+                    .platform_output
+                    .accesskit_update
+                    .unwrap()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| {
+                        node.label() == Some("Pre-save")
+                            && node.role() == egui::accesskit::Role::Button
+                    })
+                    .and_then(|(_, node)| node.bounds())
+                    .unwrap();
+                let point = egui::pos2(
+                    ((button.x0 + button.x1) * 0.5) as f32,
+                    ((button.y0 + button.y1) * 0.5) as f32,
+                );
+                assert!(output.shapes.iter().any(|item| matches!(&item.shape, egui::Shape::Rect(rect) if rect.rect.contains(point) && rect.fill == app.palette.accent)), "{skin:?} {theme:?}");
+            }
+        }
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn library_gives_the_page_room_on_small_windows_and_restores_its_width() {
+        let (ctx, mut app) = accessible_app("sidebar-room");
+        app.settings.sidebar_visible = true;
+        app.settings.sidebar_width = 380.0;
+        for width in [760.0, 1280.0] {
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 520.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| app.frame_ui(ui),
+                );
+                output.textures_delta.clear();
+            }
+            let shown = egui::containers::panel::PanelState::load(
+                &ctx,
+                crate::ui::root_panel_id("sidebar"),
+            )
+            .unwrap()
+            .size()
+            .x;
+            assert_eq!(app.settings.sidebar_width, 380.0);
+            if width == 760.0 {
+                assert!((crate::ui::SIDEBAR_MIN_WIDTH..=290.0).contains(&shown));
+            } else {
+                assert_eq!(shown, 380.0);
+            }
+        }
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn short_search_window_fits_the_top_result_above_the_player() {
+        let (ctx, mut app) = accessible_app("short-search");
+        app.settings.sidebar_visible = false;
+        app.open(Page::Search);
+        let mut positions = Vec::new();
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(760.0, 520.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            output.textures_delta.clear();
+            positions = output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .filter(|(_, node)| {
+                    node.label() == Some("Play") && node.role() == egui::accesskit::Role::Button
+                })
+                .filter_map(|(_, node)| node.bounds())
+                .collect();
+        }
+        assert!(
+            positions
+                .iter()
+                .any(|r| r.y0 > 210.0 && r.y1 <= 394.0 && r.x0 > 590.0),
+            "{positions:?}"
+        );
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn recap_handles_overflow_in_saved_daily_totals() {
+        let (ctx, mut app) = accessible_app("recap-overflow");
+        let today = jiff::ZonedDateTime::now();
+        for i in [1, 2] {
+            app.studio.days.insert(
+                format!("{}-01-{i:02}", today.strftime("%Y")),
+                crate::studio::Day {
+                    ms: u64::MAX,
+                    ..Default::default()
+                },
+            );
+        }
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("rustifly-studio-tab").with("period"),
+                3_usize,
+            )
+        });
+        crate::ui::studio::open(&ctx, 0);
+        for _ in 0..3 {
+            let _ = accessible_frame(&ctx, &mut app, vec![]);
+        }
+        app.backend.shutdown();
+    }
+
     #[test]
     fn studio_recording_filters_toggle_independently_in_both_languages() {
         use crate::i18n::Locale;
@@ -2082,6 +2228,70 @@ mod tests {
                 assert_eq!((rule.versions, rule.duplicates), (versions, duplicates));
             }
         }
+    }
+
+    #[test]
+    fn ten_thousand_tracks_scroll_without_laying_out_the_whole_playlist() {
+        let (ctx, mut app) = accessible_app("playlist-10000");
+        let playlist = app.playlist_pages.get_mut("pl1").unwrap();
+        let seed = playlist.items.items.clone();
+        playlist.items.items = seed.iter().cycle().take(10_000).cloned().collect();
+        playlist.items.revision += 1;
+        playlist.items.total = Some(10_000);
+        playlist.items.next_offset = None;
+        playlist.playlist.get_mut().unwrap().tracks =
+            Some(crate::api::models::TrackCount { total: 10_000 });
+        let page = Page::Playlist("pl1".into());
+        let scrolled = egui::Id::unique(("page-scrolled", page.encode()));
+        app.open(page);
+        let frames: usize = std::env::var("RUSTIFLY_SCROLL_FRAMES")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(8)
+            .clamp(8, 1000);
+        let mut times = Vec::with_capacity(frames);
+        let mut peak = 0;
+        for i in 0..frames + 6 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                time: Some(i as f64 / 60.0),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(716.0, 445.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -120.0),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: egui::Modifiers::NONE,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+                ..Default::default()
+            };
+            let started = std::time::Instant::now();
+            let mut output = ctx.run_ui(input, |ui| app.frame_ui(ui));
+            output.textures_delta.clear();
+            let shapes = ctx.tessellate(output.shapes, output.pixels_per_point);
+            if i >= 6 {
+                times.push(started.elapsed().as_micros());
+            }
+            peak = peak.max(output.platform_output.accesskit_update.unwrap().nodes.len());
+            assert!(!shapes.is_empty());
+        }
+        let offset = ctx
+            .data(|d| d.get_temp::<f32>(scrolled))
+            .unwrap_or_default();
+        assert!(offset > 120.0, "offset {offset}");
+        assert!(peak < 2_000, "{peak} accessibility nodes for one viewport");
+        times.sort_unstable();
+        println!(
+            "rows=10000 frames={frames} median_us={} p95_us={} nodes_max={peak} offset={offset}",
+            times[frames / 2],
+            times[(frames * 95 / 100).min(frames - 1)]
+        );
+        app.backend.shutdown();
     }
 
     /// Optional offline frame fixture. No native window, account or audio output.
@@ -3220,6 +3430,55 @@ mod tests {
     }
 
     #[test]
+    fn manual_lyrics_scroll_keeps_the_follow_button_clear_of_the_words() {
+        let (ctx, mut app) = accessible_app("lyrics-follow-clear");
+        app.show_lyrics_panel = true;
+        app.lyrics_uri = app.now_playing().map(|now| now.uri);
+        app.lyrics = Loadable::Loaded(Some(sample_lyrics()));
+        app.lyrics_following = false;
+        for i in 0..4 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    time: Some(i as f64 * 0.4),
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            output.textures_delta.clear();
+            if i < 3 {
+                continue;
+            }
+            let bounds = output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| {
+                    node.label() == Some("Follow") && node.role() == egui::accesskit::Role::Button
+                })
+                .and_then(|(_, node)| node.bounds())
+                .unwrap();
+            let clip = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text.contains("Every window") => {
+                        Some(shape.clip_rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(f64::from(clip.bottom()) <= bounds.y0, "{clip:?} {bounds:?}");
+        }
+        app.backend.shutdown();
+    }
+
+    #[test]
     fn translated_lyrics_controls_keep_follow_retry_and_fullscreen_actions() {
         use crate::i18n::{Locale, gettext, pgettext};
         use clap::ValueEnum;
@@ -4309,6 +4568,53 @@ mod tests {
     }
 
     #[test]
+    fn library_and_podcast_errors_wait_for_manual_retry() {
+        let (ctx, mut app) = accessible_app("library-manual-retry");
+        app.network_reachable = true;
+        app.library.albums.reset();
+        app.library.albums.fail("Unavailable".into());
+        app.library.artists.reset();
+        app.library.artists.error = Some("Unavailable".into());
+        app.library.artists.loaded_once = true;
+        app.library.shows.reset();
+        app.library.shows.fail("Unavailable".into());
+        app.library.episodes.reset();
+        app.library.episodes.fail("Unavailable".into());
+        let episodes = &mut app.show_pages.get_mut("sh0").unwrap().episodes;
+        episodes.items.truncate(1);
+        episodes.next_offset = Some(1);
+        episodes.fail("Unavailable".into());
+        for page in [
+            Page::Albums,
+            Page::Artists,
+            Page::Podcasts,
+            Page::Episodes,
+            Page::Show("sh0".into()),
+        ] {
+            for _ in 0..2 {
+                app.actions.clear();
+                let mut frame = ctx.run_ui(Default::default(), |ui| match &page {
+                    Page::Show(id) => crate::ui::show::show(&mut app, ui, id),
+                    _ => crate::ui::library::show(&mut app, ui, page.clone()),
+                });
+                frame.textures_delta.clear();
+                assert!(
+                    !app.actions
+                        .iter()
+                        .any(|action| matches!(action, Action::LoadMore(found) if found == &page)),
+                    "{page:?} retried a failed page without a click"
+                );
+            }
+        }
+        let text = view_frame(&ctx, &mut app, vec![], |app, ui| {
+            crate::ui::library::show(app, ui, Page::Albums)
+        });
+        assert!(text.iter().any(|(label, _)| label == "Retry"));
+        assert!(!text.iter().any(|(label, _)| label == "No saved albums"));
+        app.backend.shutdown();
+    }
+
+    #[test]
     fn library_sorts_finish_paging_without_retrying_failed_pages() {
         use crate::settings::{LibraryShelf, LibrarySort};
         for (shelf, label, page) in [
@@ -4693,6 +4999,66 @@ mod tests {
         accessible_frame(&ctx, &mut app, vec![]);
         assert_eq!(app.search.query, "Rework");
         assert!(matches!(app.page(), Page::Search));
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn translated_settings_prompts_fit_the_empty_search_field() {
+        use crate::i18n::Locale;
+        let (ctx, mut app) = accessible_app("settings-prompt");
+        app.settings.sidebar_visible = false;
+        app.open(Page::Settings);
+        for locale in [Locale::German, Locale::French, Locale::English] {
+            app.locale = locale;
+            let prompt = crate::i18n::gettext(locale, "Search settings");
+            for width in [760.0, 1280.0] {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 800.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| app.frame_ui(ui),
+                );
+                output.textures_delta.clear();
+                let text = output
+                    .shapes
+                    .iter()
+                    .find_map(|item| match &item.shape {
+                        egui::Shape::Text(text) if text.galley.job.text == prompt => Some(text),
+                        _ => None,
+                    })
+                    .expect("settings search prompt");
+                assert!(!text.galley.elided, "{locale:?} at {width}");
+                let tree = output.platform_output.accesskit_update.unwrap();
+                accessible_node(&tree, &prompt, egui::accesskit::Role::TextInput);
+            }
+        }
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn editing_the_settings_filter_returns_to_the_first_matching_control() {
+        let (ctx, mut app) = accessible_app("settings-scroll-reset");
+        app.settings.sidebar_visible = false;
+        app.open(Page::Settings);
+        let id = egui::Id::unique(("page-scrolled", Page::Settings.encode()));
+        for _ in 0..3 {
+            let _ = accessible_frame(&ctx, &mut app, vec![]);
+        }
+        app.restore_scroll = Some((Page::Settings.encode(), 500.0));
+        let _ = accessible_frame(&ctx, &mut app, vec![]);
+        assert!(ctx.data(|d| d.get_temp::<f32>(id)).unwrap_or_default() > 200.0);
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique("settings-search-field")));
+        let _ = accessible_frame(&ctx, &mut app, vec![egui::Event::Text("Equalizer".into())]);
+        for _ in 0..3 {
+            let _ = accessible_frame(&ctx, &mut app, vec![]);
+        }
+        assert_eq!(settings_filter(&ctx), "Equalizer");
+        let offset = ctx.data(|d| d.get_temp::<f32>(id)).unwrap_or_default();
+        assert!(offset < 10.0, "offset {offset}");
         app.backend.shutdown();
     }
 
@@ -6422,6 +6788,91 @@ mod tests {
                         .any(|(label, _)| label.contains("network error"))
                 );
             }
+        }
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn search_uses_the_selected_filter_and_shows_episodes_without_a_blank_top_result() {
+        let (ctx, mut app) = accessible_app("search-empty-filters");
+        let result = episode(0, 0);
+        let title = result.name.clone();
+        app.search.query = title.clone();
+        app.search.committed = title.clone();
+        app.search.results = Loadable::Loaded(Arc::new(SearchResults {
+            albums: Some(page(Vec::new())),
+            episodes: Some(page(vec![result])),
+            ..Default::default()
+        }));
+        for filter in SearchFilter::ALL {
+            app.search.filter = filter;
+            let text = search_frame(&ctx, &mut app, vec![]);
+            let found = matches!(filter, SearchFilter::All | SearchFilter::Episodes);
+            assert_eq!(
+                text.iter().any(|(label, _)| label.contains("No results")),
+                !found,
+                "{filter:?}"
+            );
+            assert_eq!(
+                text.iter().any(|(label, _)| label == &title),
+                found,
+                "{filter:?}"
+            );
+            assert!(!text.iter().any(|(label, _)| label == "Top result"));
+        }
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn empty_search_pages_with_more_results_keep_loading_once() {
+        let (ctx, mut app) = accessible_app("search-empty-page");
+        app.search.filter = SearchFilter::Albums;
+        app.search.results = Loadable::Loaded(Arc::new(SearchResults {
+            albums: Some(ApiPage {
+                limit: 10,
+                total: 15,
+                next: Some("next".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }));
+        for more in [None, Some(("album", 10))] {
+            app.search.more = more;
+            app.actions.clear();
+            let text = search_frame(&ctx, &mut app, vec![]);
+            assert!(!text.iter().any(|(label, _)| label.contains("No results")));
+            assert_eq!(
+                app.actions
+                    .iter()
+                    .any(|action| matches!(action, Action::LoadMore(Page::Search))),
+                more.is_none()
+            );
+        }
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn genre_tiles_leave_room_for_the_longest_name() {
+        let (ctx, mut app) = accessible_app("genre-width");
+        app.search.query.clear();
+        app.search.committed.clear();
+        app.settings.search_history.clear();
+        for width in [240.0, 480.0] {
+            let text = view_frame_sized(
+                &ctx,
+                &mut app,
+                vec![],
+                crate::ui::search::show,
+                egui::vec2(width, 2400.0),
+            );
+            let bass = text
+                .iter()
+                .find(|(name, _)| name == "Drum and Bass")
+                .unwrap()
+                .1;
+            let next = text.iter().find(|(name, _)| name == "R&B").unwrap().1;
+            assert_eq!(bass.top() == next.top(), width == 480.0);
+            assert!(bass.right() <= 228.0);
         }
         app.backend.shutdown();
     }
@@ -8488,6 +8939,37 @@ mod tests {
             width > 150.0,
             "one word per line again: the toast text is only {width}px wide"
         );
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn translated_shortcut_descriptions_stay_inside_the_dialog() {
+        let (ctx, mut app) = accessible_app("shortcut-column");
+        app.locale = crate::i18n::Locale::German;
+        app.dialog = Some(Dialog::Shortcuts);
+        let description = crate::i18n::gettext(app.locale, "Like or unlike the playing song");
+        for width in [1280.0, 760.0, 540.0] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 800.0),
+                )),
+                ..Default::default()
+            };
+            for _ in 0..6 {
+                let mut output = ctx.run_ui(input.clone(), |ui| app.frame_ui(ui));
+                output.textures_delta.clear();
+            }
+            let mut output = ctx.run_ui(input, |ui| app.frame_ui(ui));
+            output.textures_delta.clear();
+            let dialog = app.dialog_rect.unwrap();
+            let (_, rect) = menu_text(&output)
+                .into_iter()
+                .find(|(text, _)| text == &description)
+                .expect("full translated description");
+            assert!(dialog.contains_rect(rect), "{rect:?} in {dialog:?}");
+            assert!(dialog.left() >= 0.0 && dialog.right() <= width);
+        }
         app.backend.shutdown();
     }
 

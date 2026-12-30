@@ -1317,6 +1317,9 @@ mod pipewire {
             input_rate: u32,
             output_rate: u32,
         ) -> Self {
+            if tap.watched() {
+                tap.watch();
+            }
             let resampler = |from, to| {
                 let mut resampler = crate::resample::Resampler::new(from, to, 2);
                 if let Some(resampler) = &mut resampler {
@@ -2530,41 +2533,51 @@ mod pipewire {
         #[test]
         fn equalizer_shapes_the_tap_before_volume_at_native_rates() {
             for rate in [44_100, 48_000, 96_000, 192_000] {
-                let eq = crate::eq::shared();
-                {
-                    let mut eq = eq.lock().unwrap();
-                    eq.on = true;
-                    eq.bands_db[4] = 6.0;
+                for (band, frequency) in [(4, 500.0), (5, 1000.0)] {
+                    assert_eq!(f64::from(crate::eq::BANDS[band]), frequency);
+                    let eq = crate::eq::shared();
+                    {
+                        let mut eq = eq.lock().unwrap();
+                        eq.on = true;
+                        eq.bands_db[band] = 6.0;
+                    }
+                    let tap = crate::sound::AudioTap::new();
+                    let audio = owned(Audio::new(eq, tap.clone()));
+                    audio.rates(Some(rate), Some(rate));
+                    // Takes up the flush that drops audio of the old format.
+                    audio.render(&mut [], 0);
+                    let input = (0..rate / 10)
+                        .flat_map(|frame| {
+                            let phase = std::f64::consts::TAU * frequency * f64::from(frame)
+                                / f64::from(rate);
+                            let sample = (0.1 * phase.sin()) as f32;
+                            [sample, sample].into_iter().flat_map(f32::to_le_bytes)
+                        })
+                        .collect::<Vec<_>>();
+                    audio.push(&input);
+                    let mut output = vec![0; input.len()];
+                    render_all(&audio, &mut output, 0);
+                    assert_eq!(peak(&output), 0.0, "zero volume must be silent");
+                    let before = tap.window(512, 0);
+                    let level = before.iter().copied().map(f32::abs).fold(0.0, f32::max);
+                    assert!(
+                        (level - 0.2).abs() < 0.005,
+                        "post-EQ level at {rate} Hz: {level}"
+                    );
+                    audio.push(&input);
+                    render_all(&audio, &mut output, 50);
+                    let level = peak(&output[output.len() / 2..]);
+                    assert!(
+                        (level - 0.025).abs() < 0.002,
+                        "volume curve at {rate} Hz: {level}"
+                    );
+                    let after = tap.window(512, 0);
+                    let level = after.iter().copied().map(f32::abs).fold(0.0, f32::max);
+                    assert!(
+                        (level - 0.2).abs() < 0.005,
+                        "volume changed the visualization"
+                    );
                 }
-                let tap = crate::sound::AudioTap::new();
-                let audio = owned(Audio::new(eq, tap.clone()));
-                audio.rates(Some(rate), Some(rate));
-                // Takes up the flush that drops audio of the old format.
-                audio.render(&mut [], 0);
-                let input = tone(rate, rate as usize / 10);
-                audio.push(&input);
-                let mut output = vec![0; input.len()];
-                render_all(&audio, &mut output, 0);
-                assert_eq!(peak(&output), 0.0, "zero volume must be silent");
-                let before = tap.window(512, 0);
-                let level = before.iter().copied().map(f32::abs).fold(0.0, f32::max);
-                assert!(
-                    (level - 0.2).abs() < 0.005,
-                    "post-EQ level at {rate} Hz: {level}"
-                );
-                audio.push(&input);
-                render_all(&audio, &mut output, 50);
-                let level = peak(&output[output.len() / 2..]);
-                assert!(
-                    (level - 0.025).abs() < 0.002,
-                    "volume curve at {rate} Hz: {level}"
-                );
-                let after = tap.window(512, 0);
-                let level = after.iter().copied().map(f32::abs).fold(0.0, f32::max);
-                assert!(
-                    (level - 0.2).abs() < 0.005,
-                    "volume changed the visualization"
-                );
             }
         }
 

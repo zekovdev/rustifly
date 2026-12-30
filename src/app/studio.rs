@@ -144,7 +144,6 @@ impl App {
             s.mono = eq.mono;
             s.eq_headroom = eq.headroom;
             s.balance = eq.balance;
-            self.push_eq();
         }
     }
 

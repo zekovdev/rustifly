@@ -89,13 +89,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                 if let Some(error) = &page.episodes.error {
                     let error = error.clone();
                     widgets::error_row(ui, app, &error, Some(Page::Show(id.to_string())));
+                } else {
+                    widgets::load_more_when_near_end(
+                        ui,
+                        app,
+                        Page::Show(id.to_string()),
+                        page.episodes.can_load_more(),
+                    );
                 }
-                widgets::load_more_when_near_end(
-                    ui,
-                    app,
-                    Page::Show(id.to_string()),
-                    page.episodes.can_load_more(),
-                );
             }
         }
         Loadable::Loading | Loadable::NotLoaded => {

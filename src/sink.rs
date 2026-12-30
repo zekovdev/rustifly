@@ -702,9 +702,11 @@ impl Output {
     /// pause. Returns whether the queue was replaced, which needs the volume
     /// set again.
     fn run(&mut self, control: &AudioControl) -> Result<bool, OpenError> {
+        #[cfg(not(all(windows, feature = "soloist-native-audio")))]
+        let Endpoint::Shared(device) = &mut self.device;
+        #[cfg(all(windows, feature = "soloist-native-audio"))]
         let device = match &mut self.device {
             Endpoint::Shared(device) => device,
-            #[cfg(all(windows, feature = "soloist-native-audio"))]
             Endpoint::Exclusive(stream) => {
                 if stream.failed() {
                     control.exclusive.store(false, Ordering::Relaxed);

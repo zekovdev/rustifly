@@ -196,9 +196,12 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, data: &Prerelease) {
     }
     ui.add_space(48.0);
     ui.horizontal(|ui| {
-        let green = Color32::from_rgb(0x1e, 0xd7, 0x60);
         let saved = data.saved == Some(true);
-        let ink = if saved { palette.text } else { Color32::BLACK };
+        let ink = if saved {
+            palette.text
+        } else {
+            palette.on_accent
+        };
         let save_label = if data.saving {
             gettext(locale, "Saving…")
         } else if data.saved == Some(true) {
@@ -239,13 +242,17 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, data: &Prerelease) {
             hover - 1.8 * down
         };
         let face = save_button.rect.translate(vec2(0.0, -lift));
-        let base = if saved { palette.surface } else { green };
+        let base = if saved {
+            palette.surface
+        } else {
+            palette.accent
+        };
         let fill = base
             .lerp_to_gamma(
                 if saved {
                     palette.surface_hover
                 } else {
-                    Color32::WHITE
+                    palette.accent_hover
                 },
                 0.22 * hover,
             )
@@ -283,7 +290,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, data: &Prerelease) {
             },
             icon_rect,
             16.0,
-            if saved { green } else { ink },
+            if saved { palette.accent_text() } else { ink },
         );
         if save_button.clicked() {
             app.actions.push(Action::SetPrereleaseSaved {

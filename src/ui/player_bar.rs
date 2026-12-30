@@ -1037,11 +1037,7 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
             &gettext(app.locale, "Volume (%)"),
             shown as f32 / 100.0,
             slider_width,
-            Some(if ui.input(|i| i.modifiers.shift) {
-                0.01
-            } else {
-                0.03
-            }),
+            Some(0.03),
         ) {
             SliderEvent::Dragging(value) => {
                 app.volume_preview = Some(value);

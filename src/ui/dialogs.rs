@@ -27,8 +27,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     // click-outside closing, and focus kept inside.
     let mut open = true;
     let done = std::cell::Cell::new(false);
+    let width = if matches!(dialog, Dialog::Shortcuts) {
+        (ctx.content_rect().width() - 88.0).clamp(240.0, 600.0)
+    } else {
+        420.0
+    };
     let mut builder = fastframe_ui::Dialog::new("dialog")
-        .width(420.0 + 48.0)
+        .width(width + 48.0)
         .padding(24.0)
         .close_button(false)
         .centered()
@@ -46,7 +51,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         });
     }
     let response = builder.show(ctx, &mut open, |ui| {
-            ui.set_width(420.0);
+            ui.set_width(width);
             match dialog {
                 // Drawn by cover_art above.
                 Dialog::CoverArt { .. } => {}
@@ -179,14 +184,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::Shortcuts => {
                     theme::text(ui, gettext(locale, "Keyboard shortcuts"), theme::bold(20.0), palette.text);
                     ui.add_space(12.0);
-                    // `theme::text` truncates, which in a grid makes each cell
-                    // claim almost no width and turns "Ctrl+Shift+A" into
-                    // "Ctrl…". A shortcut is unusable when abbreviated, so
-                    // these cells are sized to their content.
                     let cell = |ui: &mut egui::Ui, text: &str, font: egui::FontId, color| {
                         ui.add(
                             egui::Label::new(egui::RichText::new(text).font(font).color(color))
-                                .extend()
+                                .wrap()
                                 .selectable(false),
                         );
                     };
@@ -204,6 +205,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         |ui| {
                             egui::Grid::new("shortcuts")
                                 .num_columns(2)
+                                .max_col_width((ui.available_width() - 190.0).max(100.0))
                                 .spacing([24.0, 8.0])
                                 .show(ui, |ui| {
                                     for (keys, description) in super::keys::shortcuts(locale) {

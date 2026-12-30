@@ -1079,10 +1079,12 @@ pub(crate) fn toast_wake(
 ) -> Option<std::time::Duration> {
     let life = crate::app::TOAST_LIFETIME.as_secs_f32();
     ages.map(|age| {
+        if unfaded {
+            return crate::app::TOAST_LIFETIME
+                .saturating_sub(std::time::Duration::from_secs_f32(age));
+        }
         let fades_out = life - TOAST_FADE_OUT;
-        let wait = if unfaded {
-            life - age
-        } else if age < TOAST_FADE_IN || age >= fades_out {
+        let wait = if age < TOAST_FADE_IN || age >= fades_out {
             0.0
         } else {
             fades_out - age
@@ -1252,6 +1254,8 @@ mod toast_tests {
         let held = wake(&[1.0], false).unwrap().as_secs_f32();
         assert!((held - 1.8).abs() < 1e-3, "{held}");
         assert_eq!(wake(&[1.0, 2.9], false), Some(Duration::ZERO));
+        assert_eq!(wake(&[0.0], true), Some(crate::app::TOAST_LIFETIME));
+        assert!(wake(&[0.05, 3.0], true).unwrap() > Duration::from_millis(190));
         let leaves = wake(&[1.0], true).unwrap().as_secs_f32();
         assert!((leaves - 2.2).abs() < 1e-3, "{leaves}");
         assert!(toast_opacity(0.05) < 0.5);

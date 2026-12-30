@@ -9,6 +9,10 @@ under **Playing next**, are the songs you queued yourself. Below them,
 under **Next up**, are the songs that come next in whatever playlist or
 album is playing. Your songs always play first.
 
+**Save as a playlist** creates a private playlist with the current song
+followed by the tracks in both sections. When a track appears more than
+once, the playlist keeps its first occurrence. The queue keeps every copy.
+
 For the first three seconds of a song on this computer, **Previous**
 can show the song behind it as soon as you press the button. Rustifly
 uses up to 20 songs from the built-in player's history, including when

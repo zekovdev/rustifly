@@ -41,6 +41,9 @@ impl Audio {
         tap: Arc<crate::sound::AudioTap>,
         process_output: bool,
     ) -> Self {
+        if tap.watched() {
+            tap.watch();
+        }
         Self {
             eq: crate::eq::Processor::new(shared.clone()),
             shared,

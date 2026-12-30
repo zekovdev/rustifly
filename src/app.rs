@@ -879,6 +879,7 @@ pub struct App {
     pub devices_loading: bool,
     /// This computer's audio outputs, listed when the device picker asks.
     pub output_devices: Loadable<Vec<fastframe_audio::DeviceInfo>>,
+    output_devices_pending: bool,
     devices_fetched_at: Option<Instant>,
     /// The last device list read failed. A Soloist that just signed in is
     /// then looked for at the usual pace, not once a second, so a failing
@@ -1805,6 +1806,7 @@ impl App {
             activating_play: false,
             devices_loading: false,
             output_devices: Loadable::NotLoaded,
+            output_devices_pending: false,
             devices_fetched_at: None,
             devices_failed: false,
             devices_failure: None,
@@ -2105,6 +2107,11 @@ impl App {
         ctx.add_image_loader(std::sync::Arc::new(self.backend.art().scaler()));
         // The covers the last window's egui held are gone with it.
         self.backend.art().forget_textures();
+        self.liquid = Default::default();
+        self.softened_covers = Default::default();
+        self.theme_transition = Default::default();
+        self.seek_preview = None;
+        self.volume_preview = None;
         ctx.set_theme(self.theme_preference());
         self.applied_dark = None;
         self.window_hidden = false;
@@ -2869,7 +2876,7 @@ impl App {
         {
             return playing;
         }
-        self.now_playing().is_some_and(|now| now.playing)
+        self.reading_now().is_some_and(|now| now.playing)
     }
 
     pub fn playing_context_shuffle(&self) -> bool {
@@ -2878,7 +2885,7 @@ impl App {
 
     /// Current item for menus, using cached track details when available.
     pub fn now_playing_item(&self) -> Option<PlayableItem> {
-        let now = self.now_playing()?;
+        let now = self.reading_now()?;
         if now.is_episode {
             return None;
         }
@@ -3741,18 +3748,26 @@ impl App {
                 Event::Autostart { request, result } => self.on_autostart(request, result),
                 Event::AudioDeviceFound { name, id } => self.on_audio_device_found(&name, id),
                 Event::OutputDevices(result) => {
-                    if let Ok(devices) = &result {
-                        self.choose_device(devices);
-                    }
-                    self.output_devices = match result {
-                        Ok(devices) => Loadable::Loaded(devices),
+                    self.output_devices_pending = false;
+                    match result {
+                        Ok(devices) => {
+                            self.choose_device(&devices);
+                            self.output_devices = Loadable::Loaded(devices);
+                            if !self.settings.corrections.is_empty() {
+                                self.sync_audio_profile();
+                            }
+                        }
                         Err(error) => {
                             log::warn!("couldn't list audio outputs: {error}");
-                            Loadable::Failed(error)
+                            if self.output_devices.get().is_none() {
+                                self.output_devices = Loadable::Failed(error);
+                            } else if self.show_devices {
+                                self.toast(gettext(
+                                    self.locale,
+                                    "Couldn't list this computer's audio outputs.",
+                                ));
+                            }
                         }
-                    };
-                    if !self.settings.corrections.is_empty() {
-                        self.sync_audio_profile();
                     }
                 }
                 Event::ReceiversProgress(updates) => {
@@ -5679,19 +5694,17 @@ impl App {
         {
             self.soloist_give_up();
         }
-        if self.soloist_view() == SoloistView::Loading || self.browsing_during_startup() {
+        if self.is_connected() && self.soloist_waiting() {
             let waited = self.soloist_status_at.elapsed();
-            if self.is_connected() && waited >= SOLOIST_LOADING_GRACE {
-                self.soloist_settled = true;
-            } else {
-                ctx.request_repaint_after(SOLOIST_LOADING_GRACE.saturating_sub(waited));
+            if self.soloist_view() == SoloistView::Loading || self.browsing_during_startup() {
+                if waited >= SOLOIST_LOADING_GRACE {
+                    self.soloist_settled = true;
+                } else {
+                    ctx.request_repaint_after(SOLOIST_LOADING_GRACE - waited);
+                }
+            } else if self.soloist_recovering() && waited < SOLOIST_PAIRING_GRACE {
+                ctx.request_repaint_after(SOLOIST_PAIRING_GRACE - waited);
             }
-        } else if self.soloist_recovering()
-            && self.soloist_status_at.elapsed() < SOLOIST_PAIRING_GRACE
-        {
-            ctx.request_repaint_after(
-                SOLOIST_PAIRING_GRACE.saturating_sub(self.soloist_status_at.elapsed()),
-            );
         }
         if let Some(wait) = self.window_focus(ctx.input(|input| {
             // A minimised window is away even where it keeps focus.
@@ -6519,8 +6532,9 @@ impl App {
     }
 
     pub fn thumb_state(&self, dark: bool) -> crate::thumbbar::ThumbState {
-        let now = self.now_playing();
+        let now = self.reading_now();
         crate::thumbbar::ThumbState {
+            locale: self.locale,
             has_track: now.is_some(),
             playing: now.as_ref().is_some_and(|now| now.playing),
             can_control: now.as_ref().is_some_and(|now| now.can_control),
@@ -7382,28 +7396,35 @@ impl App {
     /// `force` reads the songs again even when they belong to the releases
     /// on the shelf.
     fn load_new_release_page(&mut self, force: bool) {
-        let Some(albums) = self.home.new_releases.get().cloned() else {
+        let Some(albums) = self.home.new_releases.get() else {
             if !self.home.new_releases_loading {
                 self.load_new_releases();
             }
             return;
         };
-        let uris: Vec<String> = albums.iter().map(|album| album.uri.clone()).collect();
-        let current = self.home.new_release_tracks_for == uris
+        if !force
             && !matches!(
                 self.home.new_release_tracks,
                 Loadable::NotLoaded | Loadable::Failed(_)
-            );
-        if current && !force {
+            )
+            && albums
+                .iter()
+                .map(|album| &album.uri)
+                .eq(&self.home.new_release_tracks_for)
+        {
             return;
         }
         self.home.new_release_tracks_generation += 1;
-        self.home.new_release_tracks_for = uris;
+        self.home.new_release_tracks_for = albums.iter().map(|album| album.uri.clone()).collect();
+        if albums.is_empty() {
+            self.home.new_release_tracks = Loadable::Loaded(Vec::new());
+            return;
+        }
         if self.home.new_release_tracks.get().is_none() {
             self.home.new_release_tracks = Loadable::Loading;
         }
         self.backend.api(ApiRequest::NewReleaseTracks {
-            albums,
+            albums: albums.clone(),
             generation: self.home.new_release_tracks_generation,
         });
     }
@@ -9170,7 +9191,7 @@ impl App {
                     self.home.new_releases_loading = false;
                     self.home_answered(changed);
                 }
-                if *self.page() == Page::NewReleases {
+                if changed && *self.page() == Page::NewReleases {
                     self.load_new_release_page(false);
                 }
             }
@@ -13887,12 +13908,18 @@ impl App {
 
     /// Index after manual queue rows and before context rows.
     fn end_of_queued_rows(rows: &[PlayableItem], manual: &[String]) -> usize {
+        let Some(mut at) = rows
+            .iter()
+            .zip(manual)
+            .position(|(item, uri)| item.uri() != uri.as_str())
+        else {
+            return rows.len().min(manual.len());
+        };
         let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-        for uri in manual {
+        for uri in &manual[at..] {
             *counts.entry(uri.as_str()).or_insert(0) += 1;
         }
-        let mut at = 0;
-        for item in rows {
+        for item in &rows[at..] {
             match counts.get_mut(item.uri()) {
                 Some(left) if *left > 0 => {
                     *left -= 1;
@@ -16024,7 +16051,8 @@ impl App {
             }
             Action::ListOutputDevices => {
                 // An earlier list stays on screen until the new one arrives.
-                if !self.output_devices.is_loading() {
+                if !self.output_devices_pending {
+                    self.output_devices_pending = true;
                     if self.output_devices.get().is_none() {
                         self.output_devices = Loadable::Loading;
                     }
@@ -17023,10 +17051,14 @@ impl App {
     /// The soonest that playback, a pending play or polling needs the logic
     /// to run again, if any of them does.
     fn next_pass(&self) -> Option<Duration> {
-        let playing = self
-            .now_playing()
-            .filter(|now| now.playing)
-            .map(|now| playing_pass(u64::from(now.position_ms)));
+        let current = self.reading_now();
+        let playing = current.as_deref().filter(|now| now.playing).map(|now| {
+            if now.loading || now.position_ms >= now.duration_ms {
+                playing_pass(0)
+            } else {
+                playing_pass(u64::from(now.position_ms))
+            }
+        });
         let pending = self
             .any_play_pending()
             .then_some(Duration::from_millis(120));
@@ -17054,7 +17086,7 @@ impl App {
             interval
         });
         let timers = self
-            .tick_deadline()
+            .tick_deadline(playing.is_some())
             .map(|due| due.saturating_duration_since(Instant::now()) + PASS_SLACK);
         let pushed = self
             .remote_push_due()
@@ -17077,7 +17109,7 @@ impl App {
             Some(SleepTimer::Track { end: Some(end), .. }) => Some(sleep_track_wait(
                 *end,
                 Instant::now(),
-                self.now_playing().is_some_and(|now| now.loading),
+                current.is_some_and(|now| now.loading),
             )),
             _ => None,
         };
@@ -17092,7 +17124,7 @@ impl App {
     /// recheck of playback. `None` when none is waiting, so an app in the
     /// tray sleeps until something happens. Each condition matches the one
     /// in `tick`.
-    fn tick_deadline(&self) -> Option<Instant> {
+    fn tick_deadline(&self, playing: bool) -> Option<Instant> {
         let now = Instant::now();
         let mut earliest = None;
         // A timer still due after the pass that should have run it could
@@ -17108,7 +17140,7 @@ impl App {
         if self.session_dirty {
             consider(self.last_session_save + SAVE_SETTLE);
         }
-        if self.now_playing().is_some_and(|now| now.playing) {
+        if playing {
             consider(self.last_session_save + SESSION_REFRESH);
         }
         if self.eviction_owed {
@@ -17283,18 +17315,17 @@ impl App {
             self.sync_media_controls(ctx, self.now_playing());
         }
 
-        let ages = self.toasts.iter().map(|toast| {
-            drawn_from
-                .saturating_duration_since(toast.created)
-                .as_secs_f32()
-        });
-        // The mini player shows the latest toast as plain text, unfaded.
-        // A fade's frames come at the visualizers' frame rate, and none
-        // while nobody can see the window.
-        match crate::ui::toast_wake(ages, false) {
-            Some(Duration::ZERO) => theme::motion_frame(ctx, self.motion_fps()),
-            Some(wait) => theme::repaint_after(ctx, wait),
-            None => {}
+        if !self.toasts.is_empty() {
+            let ages = self.toasts.iter().map(|toast| {
+                drawn_from
+                    .saturating_duration_since(toast.created)
+                    .as_secs_f32()
+            });
+            match crate::ui::toast_wake(ages, crate::motion::reduced(ctx)) {
+                Some(Duration::ZERO) => theme::motion_frame(ctx, self.motion_fps()),
+                Some(wait) => theme::repaint_after(ctx, wait),
+                None => {}
+            }
         }
         if let Some(wait) = self.next_accent_retry(Instant::now()) {
             ctx.request_repaint_after(wait);
@@ -19127,6 +19158,38 @@ mod tests {
             );
             app.backend.shutdown();
         }
+    }
+
+    #[test]
+    fn output_refresh_keeps_the_last_device_and_has_one_request_in_flight() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut app = headless_app();
+        app.backend.set_offline(true);
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            app.apply(Action::ListOutputDevices, &ctx);
+        }
+        assert!(app.output_devices.is_loading());
+        assert_eq!(app.backend.output_device_requests.load(Relaxed), 1);
+        app.handle_backend_events(vec![Event::OutputDevices(Ok(vec![
+            fastframe_audio::DeviceInfo {
+                id: fastframe_audio::DeviceId::new("desk"),
+                name: "Desktop".into(),
+                is_default: true,
+            },
+        ]))]);
+        for _ in 0..2 {
+            app.apply(Action::ListOutputDevices, &ctx);
+            assert_eq!(app.output_devices.get().unwrap()[0].name, "Desktop");
+        }
+        assert_eq!(app.backend.output_device_requests.load(Relaxed), 2);
+        app.handle_backend_events(vec![Event::OutputDevices(Err("busy".into()))]);
+        assert_eq!(app.output_devices.get().unwrap()[0].name, "Desktop");
+        app.apply(Action::ListOutputDevices, &ctx);
+        assert_eq!(app.backend.output_device_requests.load(Relaxed), 3);
+        app.handle_backend_events(vec![Event::OutputDevices(Ok(Vec::new()))]);
+        assert!(app.output_devices.get().unwrap().is_empty());
+        app.backend.shutdown();
     }
 
     /// #623: the missing-output message the sink reports is the one the
@@ -34302,6 +34365,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_long_manual_queue_keeps_partial_reordered_and_repeated_rows() {
+        let mut app = headless_app();
+        app.manual_queue = (0..10_000)
+            .map(|index| format!("spotify:track:{index:022}"))
+            .collect();
+        let mut rows: Vec<_> = app
+            .manual_queue
+            .iter()
+            .map(|uri| queued_song(uri))
+            .collect();
+        assert_eq!(App::end_of_queued_rows(&rows[..70], &app.manual_queue), 70);
+        assert_eq!(App::end_of_queued_rows(&rows, &app.manual_queue), 10_000);
+        rows.swap(1, 9999);
+        assert_eq!(App::end_of_queued_rows(&rows, &app.manual_queue), 10_000);
+        rows[9998] = rows[0].clone();
+        assert_eq!(App::end_of_queued_rows(&rows, &app.manual_queue), 9998);
+        app.manual_queue[9998] = app.manual_queue[0].clone();
+        assert_eq!(App::end_of_queued_rows(&rows, &app.manual_queue), 10_000);
+        rows.push(rows[0].clone());
+        assert_eq!(App::end_of_queued_rows(&rows, &app.manual_queue), 10_000);
+        app.queue = Loadable::Loaded(Queue {
+            currently_playing: None,
+            queue: rows,
+        });
+        let saved = app.queue_playlist_uris();
+        assert_eq!(saved.len(), 9999);
+        assert_eq!(saved[0], app.manual_queue[0]);
+        assert_eq!(saved[1], app.manual_queue[9999]);
+        assert_eq!(saved[9998], app.manual_queue[1]);
+        app.backend.shutdown();
+    }
+
     /// Saving the queue writes the playing song and every row after it,
     /// each song once, in playing order.
     #[test]
@@ -34508,6 +34604,37 @@ mod tests {
                 Some(Page::Radio("spotify:playlist:pl9".into()))
             )
         );
+    }
+
+    #[test]
+    fn replacement_windows_load_their_own_textures_and_drop_unfinished_interactions() {
+        use fastframe_shell::Closed;
+        let mut app = headless_app();
+        for closed in [None, Some(Closed::Hide), Some(Closed::Reopen)] {
+            if closed == Some(Closed::Hide) {
+                app.window_gone();
+            }
+            app.switch_intent = closed == Some(Closed::Reopen);
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            assert!(!app.theme_transition.active());
+            assert!(app.seek_preview.is_none());
+            assert!(app.volume_preview.is_none());
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                app.frame_ui(ui);
+                app.theme_transition.begin(ui.ctx());
+            });
+            output.textures_delta.clear();
+            assert!(
+                ctx.tex_manager()
+                    .read()
+                    .allocated()
+                    .any(|(_, meta)| meta.name == "liquid-resting")
+            );
+            app.seek_preview = Some(0.7);
+            app.volume_preview = Some(0.2);
+        }
+        app.backend.shutdown();
     }
 
     /// A replaced window, as when the mini player's taskbar setting
@@ -35479,6 +35606,22 @@ mod tests {
     }
 
     #[test]
+    fn taskbar_tooltips_follow_the_application_language_without_a_track_change() {
+        let mut app = headless_app();
+        app.locale = crate::i18n::Locale::English;
+        let before = app.thumb_state(true);
+        assert_eq!(crate::thumbbar::buttons(&before)[1].tip, "Play");
+        app.locale = crate::i18n::Locale::German;
+        let after = app.thumb_state(true);
+        let buttons = crate::thumbbar::buttons(&after);
+        assert_eq!(buttons[0].tip, "Zurück");
+        assert_eq!(buttons[1].tip, "Wiedergabe");
+        assert_eq!(buttons[2].tip, "Weiter");
+        assert_ne!(before, after);
+        app.backend.shutdown();
+    }
+
+    #[test]
     fn lyrics_fullscreen_restores_the_previous_window_mode() {
         for was_fullscreen in [false, true] {
             let mut app = headless_app();
@@ -35935,6 +36078,16 @@ mod tests {
                     Duration::MAX,
                     "static paused timed lyrics kept requesting repaints (fullscreen={fullscreen}, pos={position_ms}): {settled:?}"
                 );
+                if fullscreen {
+                    let mut output =
+                        ctx.run_ui(Default::default(), |ui| crate::ui::show(&mut app, ui));
+                    output.textures_delta.clear();
+                    assert!(
+                        !app.actions
+                            .iter()
+                            .any(|action| matches!(action, Action::LyricsLineShown(_)))
+                    );
+                }
                 app.backend.shutdown();
             }
         }
@@ -37104,6 +37257,52 @@ mod tests {
             "a hidden window's logic must wake again within 500 ms while playing, \
              without spinning; asked for {soonest:?}"
         );
+    }
+
+    #[test]
+    fn a_stalled_playback_clock_does_not_repeat_a_one_millisecond_wake() {
+        let mut app = headless_app();
+        app.settings.check_for_updates = false;
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:a".into(),
+            duration_ms: 181_499,
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        app.local.position_ms = 61_499;
+        assert_eq!(app.next_pass(), Some(Duration::from_millis(1)));
+        app.local.loading = true;
+        assert_eq!(app.next_pass(), Some(Duration::from_millis(500)));
+        app.local.loading = false;
+        app.local.position_ms = 181_499;
+        app.local.position_at = Some(Instant::now());
+        assert_eq!(app.next_pass(), Some(Duration::from_millis(500)));
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn signed_out_soloist_does_not_keep_waking_after_startup() {
+        let mut app = headless_app();
+        app.settings.check_for_updates = false;
+        app.settings.soloist_enabled = true;
+        app.handle_auth(AuthStatus::SignedOut);
+        app.offline = true;
+        app.soloist_status_at = Instant::now() - SOLOIST_LOADING_GRACE;
+        let ctx = egui::Context::default();
+        let mut delay = Duration::ZERO;
+        for _ in 0..4 {
+            let mut output = ctx.run_ui(Default::default(), |ui| app.tick(ui.ctx()));
+            output.textures_delta.clear();
+            delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        }
+        assert!(delay > Duration::ZERO);
+        assert!(!app.soloist_settled);
+        app.auth = AuthStatus::Connected {
+            username: "listener".into(),
+        };
+        app.tick(&ctx);
+        assert!(app.soloist_settled);
+        app.backend.shutdown();
     }
 
     #[test]
@@ -44013,6 +44212,64 @@ mod tests {
     }
 
     #[test]
+    fn volume_wheel_steps_by_three_percent_or_one_with_shift() {
+        let ctx = egui::Context::default();
+        let mut app = remote_volume_app();
+        app.attach(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input.clone(), |ui| {
+            crate::ui::player_bar::show(&mut app, ui)
+        });
+        output.textures_delta.clear();
+        for (modifiers, unit, delta, expected) in [
+            (egui::Modifiers::NONE, egui::MouseWheelUnit::Line, 3.0, 43),
+            (egui::Modifiers::SHIFT, egui::MouseWheelUnit::Line, 3.0, 41),
+            (egui::Modifiers::SHIFT, egui::MouseWheelUnit::Line, -3.0, 39),
+            (
+                egui::Modifiers::SHIFT,
+                egui::MouseWheelUnit::Point,
+                100.0,
+                42,
+            ),
+        ] {
+            let slider = ctx
+                .read_response(egui::Id::unique("volume-slider"))
+                .unwrap();
+            app.actions.clear();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::ModifiersChanged(modifiers),
+                        egui::Event::PointerMoved(slider.rect.center()),
+                        egui::Event::MouseWheel {
+                            unit,
+                            delta: egui::vec2(0.0, delta),
+                            phase: egui::TouchPhase::Move,
+                            modifiers,
+                            source: egui::MouseWheelSource::Unknown,
+                        },
+                    ],
+                    ..input.clone()
+                },
+                |ui| crate::ui::player_bar::show(&mut app, ui),
+            );
+            output.textures_delta.clear();
+            assert!(
+                app.actions
+                    .iter()
+                    .any(|action| matches!(action, Action::SetVolume(level) if *level == expected))
+            );
+        }
+        app.backend.shutdown();
+    }
+
+    #[test]
     fn remote_volume_slider_and_relative_adjustments_keep_the_pending_level() {
         fn slider_value(ctx: &egui::Context, app: &mut App) -> u8 {
             let mut output = ctx.run_ui(
@@ -45739,6 +45996,70 @@ mod tests {
             app.known_album("newest").map(|album| album.name.as_str()),
             Some("newest")
         );
+    }
+
+    #[test]
+    fn new_release_errors_wait_for_retry_instead_of_polling_the_failed_page() {
+        let mut app = headless_app();
+        crate::demo::populate(&mut app);
+        app.network_reachable = true;
+        app.home.new_releases = Loadable::NotLoaded;
+        app.home.new_release_tracks = Loadable::NotLoaded;
+        app.open(Page::NewReleases);
+        let first = app.home.new_releases_generation;
+        assert!(app.home.new_releases_loading);
+        app.handle_api(ApiResponse::NewReleases {
+            generation: first,
+            result: Err(crate::api::ApiError::RateLimited),
+        });
+        assert!(!app.home.new_releases_loading);
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                crate::ui::new_releases::page(&mut app, ui)
+            });
+            output.textures_delta.clear();
+        }
+        assert_eq!(app.home.new_releases_generation, first);
+        assert!(matches!(app.home.new_releases, Loadable::Failed(_)));
+        app.reload(Page::NewReleases);
+        assert_eq!(app.home.new_releases_generation, first + 1);
+        app.handle_api(ApiResponse::NewReleases {
+            generation: first + 1,
+            result: Ok(vec![release("test")]),
+        });
+        let generation = app.home.new_release_tracks_generation;
+        app.handle_api(ApiResponse::NewReleaseTracks {
+            generation,
+            result: Err(crate::api::ApiError::RateLimited),
+        });
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                crate::ui::new_releases::page(&mut app, ui)
+            });
+            output.textures_delta.clear();
+        }
+        assert!(matches!(app.home.new_release_tracks, Loadable::Failed(_)));
+        assert_eq!(app.home.new_release_tracks_generation, generation);
+        app.reload(Page::NewReleases);
+        assert_eq!(app.home.new_release_tracks_generation, generation + 1);
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn empty_release_shelf_replaces_old_songs_and_rejects_late_tracks() {
+        let mut app = headless_app();
+        app.home.new_releases = Loadable::Loaded(vec![release("old")]);
+        app.load_new_release_page(false);
+        let generation = app.home.new_release_tracks_generation;
+        app.home.new_releases = Loadable::Loaded(Vec::new());
+        app.load_new_release_page(false);
+        app.handle_api(ApiResponse::NewReleaseTracks {
+            generation,
+            result: Ok(vec![Track::default()]),
+        });
+        assert_eq!(app.home.new_release_tracks.get().map(Vec::len), Some(0));
+        app.backend.shutdown();
     }
 
     /// #907: the page reads the songs of the releases on the shelf, once,
@@ -47611,6 +47932,7 @@ mod tests {
             track: Track {
                 uri: format!("spotify:track:{n}"),
                 name: format!("Song {n}"),
+                duration_ms: n + 1,
                 ..Default::default()
             },
             ..Default::default()
@@ -47654,6 +47976,16 @@ mod tests {
                 .map(|saved| saved.track.uri.clone())
                 .collect();
             assert_eq!(shown, expected, "after page {page}");
+            assert_eq!(
+                app.table_rows[&Page::LikedSongs].playlist_duration_ms,
+                app.library
+                    .liked
+                    .items
+                    .iter()
+                    .map(|saved| u64::from(saved.track.duration_ms))
+                    .sum::<u64>(),
+                "duration after page {page}"
+            );
         }
         assert_eq!(app.library.liked.items.len(), 299);
         app.backend.shutdown();
@@ -48799,14 +49131,10 @@ mod tests {
             };
             show(&mut app, true);
             let fast = settled(&mut app, Playback::Playing, 11_500, false);
-            let expected = if app.motion_fps() == Some(0) {
-                Duration::ZERO
-            } else {
-                filling
-            };
-            assert_eq!(
-                fast, expected,
-                "a word is filling (fullscreen={fullscreen})"
+            // Often enough to look smooth, but not with every refresh.
+            assert!(
+                fast > Duration::ZERO && fast <= filling,
+                "a word is filling (fullscreen={fullscreen}): {fast:?}"
             );
             for (what, playback, position_ms, minimized) in [
                 ("paused", Playback::Paused, 11_500, false),

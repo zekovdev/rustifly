@@ -622,26 +622,24 @@ fn proxy_fields(ui: &mut egui::Ui, app: &mut App) {
 }
 
 pub(super) fn big_button(ui: &mut egui::Ui, app: &App, label: &str) -> bool {
-    big_button_painted(ui, app, label, false)
-}
-
-/// `big_button` whose label stays readable while it is disabled.
-pub(super) fn step_button(ui: &mut egui::Ui, app: &App, label: &str) -> bool {
-    big_button_painted(ui, app, label, true)
-}
-
-fn big_button_painted(ui: &mut egui::Ui, app: &App, label: &str, readable: bool) -> bool {
     let palette = app.palette;
-    let muted = readable && !ui.is_enabled();
+    let muted = !ui.is_enabled();
     let color = if muted {
-        palette.secondary
+        palette.text
     } else {
         palette.on_accent
     };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), theme::bold(15.0), color);
-    let size = Vec2::new(ui.available_width().min(300.0), 46.0);
+    let width = ui.available_width().min(300.0);
+    let galley = crate::bidi::layout(
+        ui.painter(),
+        label,
+        theme::bold(15.0),
+        color,
+        (width - 24.0).max(0.0),
+        2,
+        Some(crate::bidi::ELLIPSIS),
+    );
+    let size = Vec2::new(width, 46.0_f32.max(galley.size().y + 16.0));
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let (hover, down) = theme::button_feedback(ui, &response);
@@ -649,8 +647,6 @@ fn big_button_painted(ui: &mut egui::Ui, app: &App, label: &str, readable: bool)
         palette
             .surface_active
             .lerp_to_gamma(palette.surface_hover, hover)
-    } else if !ui.is_enabled() {
-        palette.accent.gamma_multiply(0.45)
     } else {
         palette.accent.lerp_to_gamma(palette.accent_hover, hover)
     };
@@ -662,7 +658,7 @@ fn big_button_painted(ui: &mut egui::Ui, app: &App, label: &str, readable: bool)
     let rect = rect.translate(egui::vec2(0.0, -lift));
     ui.painter().rect_filled(
         rect.expand(lift),
-        23.0,
+        palette.material().radius.clamp(8.0, 14.0),
         fill.lerp_to_gamma(color, 0.12 * down),
     );
     ui.painter()

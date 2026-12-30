@@ -213,7 +213,7 @@ fn recap(app: &mut App, ui: &mut Ui) -> bool {
         .iter()
         .filter(|(k, d)| matches(k, d))
         .map(|(_, d)| d.ms)
-        .sum::<u64>();
+        .fold(0_u64, u64::saturating_add);
     theme::text(
         ui,
         format!(
@@ -290,16 +290,20 @@ fn recap(app: &mut App, ui: &mut Ui) -> bool {
     let mut query = ui
         .data_mut(|d| d.remove_temp::<String>(id))
         .unwrap_or_default();
-    ui.add(
-        egui::TextEdit::singleline(&mut query)
-            .char_limit(96)
-            .desired_width(ui.available_width() - 16.)
-            .hint_text(t("Hörverlauf durchsuchen", "Search listening history")),
-    );
+    if ui
+        .add(
+            egui::TextEdit::singleline(&mut query)
+                .char_limit(96)
+                .desired_width(ui.available_width() - 16.)
+                .hint_text(t("Hörverlauf durchsuchen", "Search listening history")),
+        )
+        .changed()
+    {
+        select(ui, "events", 0);
+    }
     let needle = search_text(query.trim());
     ui.data_mut(|d| d.insert_temp(id, query));
     if view == 3 && !app.studio.timeline.is_empty() {
-        let mut found = 0;
         let mut page = selection(ui, "events");
         let matches = app
             .studio
@@ -342,8 +346,10 @@ fn recap(app: &mut App, ui: &mut Ui) -> bool {
             });
         }
         select(ui, "events", page);
+        if matches.is_empty() {
+            ui.label(t("Keine Treffer", "No matches"));
+        }
         for (uri, stamp, skip, s) in matches.into_iter().skip(page * 25).take(25) {
-            found += 1;
             let tag = if skip {
                 t("  ·  Übersprungen", "  ·  Skipped")
             } else {
@@ -361,9 +367,6 @@ fn recap(app: &mut App, ui: &mut Ui) -> bool {
                     index: 0,
                 });
             }
-        }
-        if found == 0 {
-            ui.label(t("Keine Treffer", "No matches"));
         }
         return changed;
     }

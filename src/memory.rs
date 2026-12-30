@@ -7,6 +7,7 @@ mod idle {
 
     const QUIET: Duration = Duration::from_millis(2400);
     const FRAME_GUARD: Duration = Duration::from_millis(600);
+    const PLAYING_GUARD: Duration = Duration::from_millis(50);
 
     #[derive(Default)]
     pub(super) struct Idle {
@@ -24,13 +25,10 @@ mod idle {
             } else if changed || busy {
                 self.due = Some(now + QUIET);
             } else if let Some(due) = &mut self.due {
-                // Leave room between the slow progress ticks during playback.
-                // Scrolling and animation keep extending the guard instead.
-                let guard = if paused {
-                    FRAME_GUARD
-                } else {
-                    Duration::from_millis(220)
-                };
+                // Leave room between the slow ticks of the progress and the
+                // meters during playback, 83 ms apart at rest. Scrolling and
+                // animation draw faster and keep extending the guard instead.
+                let guard = if paused { FRAME_GUARD } else { PLAYING_GUARD };
                 *due = (*due).max(now + guard);
             }
             if self.due.is_some() && !self.worker {
@@ -94,6 +92,24 @@ mod idle {
         assert!(idle.frame(t + QUIET * 2, true, true));
         assert!(!idle.frame(t + QUIET * 2, false, false));
         assert_eq!(idle.wake(t + QUIET * 3), None);
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn meters_at_rest_do_not_hold_the_memory_but_animations_do() {
+        let t = Instant::now();
+        // Milliseconds between frames, and whether the memory goes back.
+        for (gap, released) in [(83, true), (33, false), (4, false)] {
+            let mut idle = Idle::default();
+            assert!(idle.frame(t, false, true));
+            let mut last = t;
+            while last < t + QUIET {
+                last += Duration::from_millis(gap);
+                idle.frame(last, false, false);
+            }
+            let next = last + Duration::from_millis(gap - 1);
+            assert_eq!(idle.wake(next) == Some(Duration::ZERO), released, "{gap}");
+        }
     }
 
     #[cfg(test)]

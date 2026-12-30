@@ -1347,6 +1347,8 @@ pub struct Backend {
     thread: Option<std::thread::JoinHandle<()>>,
     offline: bool,
     #[cfg(test)]
+    pub(crate) output_device_requests: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
     network_statuses: std::sync::Mutex<Vec<bool>>,
     #[cfg(test)]
     playlist_item_requests: std::sync::Mutex<Vec<(String, u32, u64)>>,
@@ -1458,6 +1460,8 @@ impl Backend {
             thread: Some(thread),
             offline: false,
             #[cfg(test)]
+            output_device_requests: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
             network_statuses: std::sync::Mutex::new(Vec::new()),
             #[cfg(test)]
             playlist_item_requests: std::sync::Mutex::new(Vec::new()),
@@ -1513,6 +1517,11 @@ impl Backend {
     }
 
     pub fn send(&self, command: Command) {
+        #[cfg(test)]
+        if matches!(&command, Command::ListOutputDevices) {
+            self.output_device_requests
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         #[cfg(test)]
         if let Command::EpisodeAccess(uris) = &command {
             self.episode_access_requests

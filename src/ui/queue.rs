@@ -6,7 +6,7 @@ use egui::{Align, Layout, Margin, Rect, UiBuilder};
 
 use crate::api::models::PlayableItem;
 use crate::app::App;
-use crate::i18n::{Locale, gettext};
+use crate::i18n::gettext;
 use crate::model::{Action, DragTrack, Loadable, QueueTab, RowContext};
 use crate::theme::{self, Icon};
 
@@ -15,8 +15,6 @@ use super::widgets::{self, TrackRow};
 pub fn page(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     ui.add_space(8.0);
-    // The queue refreshes on track changes, additions, and while visible.
-    let offer_save = !app.queue_playlist_uris().is_empty();
     ui.horizontal(|ui| {
         theme::text(
             ui,
@@ -25,7 +23,7 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
             palette.text,
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if save_button(ui, &palette, offer_save, app.locale) {
+            if save_button(ui, app) {
                 app.actions.push(Action::SaveQueueAsPlaylist);
             }
         });
@@ -59,7 +57,6 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                 ui.available_width(),
             );
             let tab = app.queue_tab;
-            let offer_save = tab == QueueTab::Queue && !app.queue_playlist_uris().is_empty();
             let mut close = false;
             let mut save = false;
             super::panel_header(
@@ -84,7 +81,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                         &gettext(app.locale, "Close"),
                     )
                     .clicked();
-                    save = save_button(ui, &palette, offer_save, app.locale);
+                    save = tab == QueueTab::Queue && save_button(ui, app);
                 },
             );
             let picked = widgets::chips(
@@ -213,7 +210,6 @@ pub fn fullscreen_column(app: &mut App, ui: &mut egui::Ui) {
         }
     }
     let tab = app.queue_tab;
-    let offer_save = tab == QueueTab::Queue && !app.queue_playlist_uris().is_empty();
     let mut picked = None;
     let mut close = false;
     let mut save = false;
@@ -241,7 +237,7 @@ pub fn fullscreen_column(app: &mut App, ui: &mut egui::Ui) {
                 &gettext(app.locale, "Close"),
             )
             .clicked();
-            save = save_button(ui, &palette, offer_save, app.locale);
+            save = tab == QueueTab::Queue && save_button(ui, app);
         },
     );
     if let Some(tab) = picked {
@@ -284,29 +280,22 @@ pub fn fullscreen_column(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// Saves the current and upcoming queue as a playlist.
-fn save_button(
-    ui: &mut egui::Ui,
-    palette: &crate::theme::Palette,
-    offer: bool,
-    locale: Locale,
-) -> bool {
-    offer
+fn save_button(ui: &mut egui::Ui, app: &App) -> bool {
+    let palette = app.palette;
+    (!queue_is_empty(app) || app.reading_now().is_some())
         && theme::icon_button(
             ui,
             Icon::ListPlus,
             18.0,
             palette.secondary,
             palette.text,
-            &gettext(locale, "Save as a playlist"),
+            &gettext(app.locale, "Save as a playlist"),
         )
         .clicked()
 }
 
 /// Clears manual rows from the active local queue.
 fn clear_button(app: &mut App, ui: &mut egui::Ui) {
-    if !app.can_clear_queue() {
-        return;
-    }
     let palette = app.palette;
     if theme::icon_button(
         ui,
@@ -344,9 +333,10 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     // remote queue, so without local playback active a song dropped from
     // elsewhere just appends, same as the "Add to queue" menu item.
     let reorderable = app.queue_locally_reorderable();
+    let queued_len = app.queued_rows_len();
     if reorderable
         && app.manual_queue.len() >= 3
-        && app.queued_rows_len() == app.manual_queue.len()
+        && queued_len == app.manual_queue.len()
         && crate::theme::soft_button(ui, &palette, None, "Smart Queue", false)
             .on_hover_text(if app.locale == crate::i18n::Locale::German {
                 "Ersten Titel behalten und Künstler abwechseln"
@@ -384,15 +374,16 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
             return;
         }
     };
-    let now = app.now_playing();
+    let now = app.reading_now();
     // Prefer the player's current track because the Web API can lag after a
     // skip.
     let current: Option<PlayableItem> = match &now {
         Some(now) => app
             .queue
             .get()
-            .and_then(|queue| queue.currently_playing.clone())
+            .and_then(|queue| queue.currently_playing.as_ref())
             .filter(|item| item.uri() == now.uri)
+            .cloned()
             .or_else(|| app.now_playing_item()),
         None => app
             .queue
@@ -489,7 +480,6 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     // The user's own songs get their own section on top; the playing
     // context's rows follow under the usual heading. One numbering runs
     // through both, because that is the order things play.
-    let queued_len = app.queued_rows_len().min(queue_len);
     if queued_len > 0 {
         // The trash sits with the songs it removes: only this section is
         // the user's to clear, the context below plays itself.
@@ -505,7 +495,9 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
                 palette.text,
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                clear_button(app, ui);
+                if reorderable {
+                    clear_button(app, ui);
+                }
             });
         });
         ui.add_space(4.0);
