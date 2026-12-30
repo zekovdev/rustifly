@@ -30,6 +30,10 @@ use fastframe_now_playing::{
     Repeat as MediaRepeat, State as MediaState, Track as MediaTrack,
 };
 
+/// How long Home waits for the connecting playback session before it asks
+/// without it.
+const SESSION_SHELVES_WAIT: Duration = Duration::from_secs(6);
+
 const REMOTE_POLL_ACTIVE: Duration = Duration::from_secs(4);
 const REMOTE_POLL_IDLE: Duration = Duration::from_secs(20);
 /// The shortest regular gap between playback polls, which spend the Web API
@@ -719,6 +723,9 @@ pub struct App {
     /// The requests a run without a live registration would have sent.
     #[cfg(test)]
     autostart_sent: Vec<crate::backend::AutostartRequest>,
+    /// Random input must not open programs, files or devices.
+    #[cfg(test)]
+    pub(crate) stay_inside: bool,
     /// Whether the tray menu last offered Pause rather than Play.
     tray_playing: bool,
     /// The system's power and session state.
@@ -1719,6 +1726,8 @@ impl App {
             autostart_live: options.autostart,
             #[cfg(test)]
             autostart_sent: Vec::new(),
+            #[cfg(test)]
+            stay_inside: false,
             tray_playing: false,
             power,
             follows_reachability: cfg!(target_os = "macos"),
@@ -4377,6 +4386,8 @@ impl App {
                 // `Me` follows and reads the cache, even for the same
                 // account signing in again.
                 self.account_caches_due = true;
+                // The session reports `Connecting` only after this event.
+                self.home.session_expected = !self.local_ready && self.settings.playback_authorized;
                 self.load_playlists();
                 self.ensure_loaded(self.page().clone());
                 self.poll_remote(true);
@@ -4441,6 +4452,7 @@ impl App {
 
     /// Retries the Home shelf when local playback becomes ready after Home.
     fn handle_playback(&mut self, status: LocalPlayback) {
+        self.home.session_expected = false;
         match &status {
             LocalPlayback::Ready { device_id } => {
                 self.local_device_id = Some(device_id.clone());
@@ -4448,6 +4460,7 @@ impl App {
                 self.local_ready = true;
                 if became_ready
                     && self.home.requested
+                    && self.home.session_shelves_wait.is_none()
                     && (!self.home.made_for_you_personalized
                         || !self.home.made_for_you_session_requested)
                 {
@@ -4470,7 +4483,7 @@ impl App {
                     self.retry_playlists_over_session();
                     // The session reads Spotify's own feed of new releases,
                     // which the Web API stand-in only approximates.
-                    if self.home.requested {
+                    if self.home.requested && self.home.session_shelves_wait.is_none() {
                         self.load_new_releases();
                     }
                     self.load_hidden_songs();
@@ -4531,6 +4544,7 @@ impl App {
             LocalPlayback::Connecting | LocalPlayback::WaitingForNetwork => {}
         }
         self.local_playback = status;
+        self.release_session_shelves(Instant::now());
     }
 
     /// Whether the playlist list still waits for an answer, or failed to
@@ -7366,8 +7380,19 @@ impl App {
             full: false,
             generation,
         });
-        self.load_made_for_you(force);
-        self.load_new_releases();
+        if self.playback_session_coming() {
+            self.home.session_shelves_wait = Some((Instant::now() + SESSION_SHELVES_WAIT, force));
+            if self.home.made_for_you.get().is_none() {
+                self.home.made_for_you = Loadable::Loading;
+            }
+            if self.home.new_releases.get().is_none() {
+                self.home.new_releases = Loadable::Loading;
+            }
+        } else {
+            self.home.session_shelves_wait = None;
+            self.load_made_for_you(force);
+            self.load_new_releases();
+        }
         // The podcast shelf reads from the saved shows. The first page of
         // them is the one the Podcasts shelf of the library asks for.
         if self.library.shows.loaded_once {
@@ -7483,6 +7508,28 @@ impl App {
             track_uri,
             hidden,
         });
+    }
+
+    /// Whether the playback session is connecting, or about to after sign-in.
+    fn playback_session_coming(&self) -> bool {
+        !self.local_ready
+            && (self.home.session_expected
+                || matches!(self.local_playback, LocalPlayback::Connecting))
+    }
+
+    /// Asks for the shelves that waited for the playback session, once it is
+    /// up, will not come, or took too long.
+    fn release_session_shelves(&mut self, now: Instant) {
+        let Some((until, force)) = self.home.session_shelves_wait else {
+            return;
+        };
+        if now < until && self.playback_session_coming() {
+            return;
+        }
+        self.home.session_shelves_wait = None;
+        self.home.session_expected = false;
+        self.load_made_for_you(force);
+        self.load_new_releases();
     }
 
     /// Supersedes an older shelf request without clearing its visible cards.
@@ -14739,6 +14786,10 @@ impl App {
     /// Apply one queued UI action after drawing, updating optimistic local state
     /// and scheduling any backend work or preference persistence it requires.
     pub(crate) fn apply(&mut self, action: Action, ctx: &egui::Context) {
+        #[cfg(test)]
+        if self.stay_inside && crate::demo::tests::leaves_the_app(&action) {
+            return;
+        }
         // Covers buttons, row double-clicks, keyboard/media shortcuts and IPC
         // before any optimistic state or queued request can change.
         let held = self.soloist_recovering()
@@ -16764,6 +16815,7 @@ impl App {
         self.handle_control_commands();
         self.quit_when_asked(crate::terminate::requested());
         self.handle_events();
+        self.release_session_shelves(Instant::now());
         self.open_pending_link();
         self.handle_media_commands();
         self.sync_power(ctx);
@@ -45913,6 +45965,97 @@ mod tests {
     }
 
     /// A failed refresh retains visible cards and stale responses cannot replace them.
+    #[test]
+    fn home_waits_for_a_connecting_session_before_asking_for_its_shelves() {
+        let mut app = headless_app();
+        app.local_ready = false;
+        app.handle_playback(LocalPlayback::Connecting);
+        let asked = |app: &App| {
+            (
+                app.home.made_for_you_generation,
+                app.home.new_releases_generation,
+            )
+        };
+        let before = asked(&app);
+        app.load_home(false);
+        assert_eq!(asked(&app), before, "nothing is asked twice");
+        app.handle_playback(LocalPlayback::Ready {
+            device_id: "here".into(),
+        });
+        assert_eq!(asked(&app), (before.0 + 1, before.1 + 1));
+        assert!(app.home.made_for_you_session_requested);
+
+        // A session that fails or never answers does not hold them back.
+        for status in [Some(LocalPlayback::Unavailable), None] {
+            let mut app = headless_app();
+            app.local_ready = false;
+            app.handle_playback(LocalPlayback::Connecting);
+            let before = asked(&app);
+            app.load_home(false);
+            match status {
+                Some(status) => app.handle_playback(status),
+                None => {
+                    app.release_session_shelves(Instant::now());
+                    assert_eq!(asked(&app), before);
+                    app.release_session_shelves(Instant::now() + SESSION_SHELVES_WAIT);
+                }
+            }
+            assert_eq!(asked(&app), (before.0 + 1, before.1 + 1));
+        }
+    }
+
+    /// Sign-in loads Home before the session reports that it connects.
+    #[test]
+    fn a_sign_in_asks_for_the_session_shelves_only_once() {
+        let asked = |app: &App| {
+            (
+                app.home.made_for_you_generation,
+                app.home.new_releases_generation,
+            )
+        };
+        // The account's answer, not the sign-in itself, loads the open page.
+        let sign_in = |app: &mut App| {
+            app.handle_auth(AuthStatus::Connected {
+                username: "alice".into(),
+            });
+            app.handle_api(ApiResponse::Me(Ok(User {
+                id: "alice".into(),
+                ..Default::default()
+            })));
+        };
+        for authorized in [true, false] {
+            let mut app = headless_app();
+            app.local_ready = false;
+            app.settings.playback_authorized = authorized;
+            assert_eq!(*app.page(), Page::Home);
+            sign_in(&mut app);
+            assert!(app.home.requested);
+            if !authorized {
+                assert_eq!(asked(&app), (1, 1), "no session to wait for");
+                continue;
+            }
+            app.release_session_shelves(Instant::now());
+            assert_eq!(asked(&app), (0, 0), "the session is about to connect");
+            app.handle_playback(LocalPlayback::Connecting);
+            assert_eq!(asked(&app), (0, 0));
+            app.handle_playback(LocalPlayback::Ready {
+                device_id: "here".into(),
+            });
+            app.release_session_shelves(Instant::now());
+            assert_eq!(asked(&app), (1, 1), "each shelf is asked for once");
+            assert!(app.home.made_for_you_session_requested);
+        }
+
+        // A session that never reports anything does not hold them back.
+        let mut app = headless_app();
+        app.local_ready = false;
+        app.settings.playback_authorized = true;
+        sign_in(&mut app);
+        assert_eq!(asked(&app), (0, 0));
+        app.release_session_shelves(Instant::now() + SESSION_SHELVES_WAIT);
+        assert_eq!(asked(&app), (1, 1));
+    }
+
     #[test]
     fn made_for_you_keeps_the_last_shelf_on_error_and_ignores_old_answers() {
         let mut app = headless_app();

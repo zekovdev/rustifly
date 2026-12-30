@@ -1258,7 +1258,12 @@ pub fn play_pill(
         }
         if pending.is_some() {
             let rect = Rect::from_center_size(center, Vec2::splat(GLYPH + 1.0));
-            paint_spinner(ui, rect, palette.window.gamma_multiply(busy));
+            paint_spinner(
+                ui,
+                rect,
+                palette.window.gamma_multiply(busy),
+                [6_500, 14_000],
+            );
         }
         ui.painter().galley(
             egui::pos2(left + GLYPH + 10.0, rect.center().y - text.size().y / 2.0),
@@ -1670,11 +1675,26 @@ pub fn spinner(ui: &mut egui::Ui, size: f32, color: Color32) -> Response {
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    paint_spinner(ui, rect, color);
+    // The waits are a little shorter than the frames they stand for, so
+    // none misses its refresh.
+    paint_spinner(ui, rect, color, [6_500, 14_000]);
     response
 }
 
-fn paint_spinner(ui: &egui::Ui, rect: Rect, color: Color32) {
+/// A [`spinner`] for work nobody waits on. It can show for minutes while
+/// Spotify holds requests back, and each of its frames redraws the window,
+/// so it turns at sixty frames a second, or thirty behind another window.
+pub fn quiet_spinner(ui: &mut egui::Ui, size: f32, color: Color32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::new(egui::Role::ProgressIndicator));
+    if ui.is_rect_visible(rect) {
+        paint_spinner(ui, rect, color, [14_000, 31_000]);
+    }
+    response
+}
+
+/// `waits` are the microseconds between frames with and without the focus.
+fn paint_spinner(ui: &egui::Ui, rect: Rect, color: Color32, waits: [u64; 2]) {
     let size = rect.width();
     const TURN_SECONDS: f64 = 0.9;
     const SWEEP: f32 = 1.7;
@@ -1684,13 +1704,8 @@ fn paint_spinner(ui: &egui::Ui, rect: Rect, color: Color32) {
         0.0
     } else {
         // Out of focus it goes on, more slowly: one waits here while doing
-        // something in Spotify's window. The waits are a little shorter than
-        // the frames they stand for, so none misses its refresh.
-        let wait = if ctx.input(|input| input.focused) {
-            6_500
-        } else {
-            14_000
-        };
+        // something in Spotify's window.
+        let wait = waits[usize::from(!ctx.input(|input| input.focused))];
         ctx.request_repaint_after(std::time::Duration::from_micros(wait));
         (ctx.input(|input| input.time) / TURN_SECONDS).fract() as f32 * std::f32::consts::TAU
     };
@@ -2412,19 +2427,33 @@ pub(crate) mod tests {
         frames
     }
 
-    /// Both spinners, the bare one and the one in a circle, turn
-    /// smoothly in front and more slowly behind another window, and ask for nothing under reduced motion.
+    /// Every spinner turns smoothly in front and more slowly behind another
+    /// window, and asks for nothing under reduced motion. The quiet one can
+    /// show for minutes and takes half the frames.
     #[test]
     fn the_spinners_turn_smoothly_and_rest_under_reduced_motion() {
-        let spinners: [fn(&mut egui::Ui); 2] = [
-            |ui| {
-                spinner(ui, 16.0, Color32::WHITE);
-            },
-            |ui| {
-                circle_spinner(ui, 32.0, Color32::BLACK, Color32::WHITE, "Loading");
-            },
+        type Add = fn(&mut egui::Ui);
+        let spinners: [(Add, f64); 3] = [
+            (
+                |ui| {
+                    spinner(ui, 16.0, Color32::WHITE);
+                },
+                1.0,
+            ),
+            (
+                |ui| {
+                    circle_spinner(ui, 32.0, Color32::BLACK, Color32::WHITE, "Loading");
+                },
+                1.0,
+            ),
+            (
+                |ui| {
+                    quiet_spinner(ui, 16.0, Color32::WHITE);
+                },
+                2.0,
+            ),
         ];
-        for add in spinners {
+        for (add, slower) in spinners {
             let delay = |focused: bool, reduced: bool| {
                 let ctx = egui::Context::default();
                 crate::look::apply(&ctx, &Palette::dark());
@@ -2443,9 +2472,9 @@ pub(crate) mod tests {
                 delay
             };
             let front = delay(true, false).as_secs_f64();
-            assert!((0.004..=0.007).contains(&front), "{front}");
+            assert!((0.004..=0.0075).contains(&(front / slower)), "{front}");
             let behind = delay(false, false).as_secs_f64();
-            assert!((0.010..=0.016).contains(&behind), "{behind}");
+            assert!((0.010..=0.016).contains(&(behind / slower)), "{behind}");
             assert_eq!(delay(true, true), std::time::Duration::MAX);
         }
     }

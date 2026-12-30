@@ -229,6 +229,15 @@ impl AppDirs {
         self.cache.join("home").join(account_file_name(account_id))
     }
 
+    /// The releases of the account's followed artists, which cost a request
+    /// for each artist. Among the Home snapshots, so it goes with them.
+    pub fn releases_cache_file(&self, account_id: &str) -> PathBuf {
+        self.cache
+            .join("home")
+            .join("releases")
+            .join(account_file_name(account_id))
+    }
+
     /// The account snapshots the backend writes as it goes: the playlist
     /// list, Home and Liked Songs.
     pub fn account_snapshot_dirs(&self) -> [PathBuf; 3] {

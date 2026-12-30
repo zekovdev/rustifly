@@ -456,7 +456,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         BackgroundActivity::Updates => gettext(locale, "Checking for updates…"),
                         BackgroundActivity::Spotify => gettext(locale, "Waiting for Spotify…"),
                     };
-                    theme::spinner(ui, SPINNER_SIZE, palette.secondary)
+                    theme::quiet_spinner(ui, SPINNER_SIZE, palette.secondary)
                         .on_hover_text(hint.as_ref());
                 }
                 // A newer release. Most people never visit a releases page,

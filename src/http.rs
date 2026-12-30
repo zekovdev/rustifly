@@ -159,6 +159,46 @@ pub(crate) fn plain_client() -> reqwest::Client {
         .expect("a client with reqwest's defaults builds")
 }
 
+/// Spotify's own reason for refusing a request, short enough for the log.
+/// Only its error fields are read, never the rest of the answer.
+pub(crate) async fn refusal_reason(response: reqwest::Response) -> String {
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("none")
+            .to_owned()
+    };
+    let kind = header("content-type");
+    let challenge = header("www-authenticate");
+    let body = response.bytes().await.unwrap_or_default();
+    let message = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|body| reason_in(&body))
+        .unwrap_or_else(|| "none".into());
+    let short = |text: String| text.chars().take(160).collect::<String>();
+    format!(
+        "message={:?} challenge={:?} type={:?} bytes={}",
+        short(message),
+        short(challenge),
+        short(kind),
+        body.len()
+    )
+}
+
+fn reason_in(body: &serde_json::Value) -> Option<String> {
+    [
+        "/error/message",
+        "/errors/0/message",
+        "/error_description",
+        "/message",
+        "/error",
+    ]
+    .into_iter()
+    .find_map(|path| body.pointer(path)?.as_str().map(str::to_owned))
+}
+
 fn user_agent() -> &'static str {
     concat!("Rustifly/", env!("CARGO_PKG_VERSION"))
 }
@@ -166,6 +206,20 @@ fn user_agent() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_names_only_spotifys_error_fields() {
+        let reason = |body: serde_json::Value| reason_in(&body);
+        assert_eq!(
+            reason(serde_json::json!({"error": {"status": 403, "message": "Forbidden"}})),
+            Some("Forbidden".into())
+        );
+        assert_eq!(
+            reason(serde_json::json!({"errors": [{"message": "Not allowed"}]})),
+            Some("Not allowed".into())
+        );
+        assert_eq!(reason(serde_json::json!({"accessToken": "dummy"})), None);
+    }
 
     #[test]
     fn invalid_proxy_configuration_never_falls_back_to_a_direct_client() {

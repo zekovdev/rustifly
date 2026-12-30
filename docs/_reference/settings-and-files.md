@@ -431,11 +431,6 @@ main fields are:
 | `proxy_port` | none | Port of a manual HTTP or SOCKS5 proxy |
 | `proxy_username` | none | Optional proxy login for Web requests; authenticated local playback proxying is not supported |
 
-### Recognizing older settings files
-
-Older versions used `skin` for the mini player. Since 3.0.1, the setting
-selects a built-in look for the main window. The table above lists its values.
-
 ## Command line
 
 ```

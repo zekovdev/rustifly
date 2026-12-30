@@ -1360,6 +1360,8 @@ struct DrawnRow {
     index: usize,
     /// Its index in what it plays.
     track_index: usize,
+    /// Where its song sits in the whole list, whatever the view's order.
+    item_position: usize,
     number: usize,
     shift: f32,
     look: widgets::RowLook,
@@ -1518,6 +1520,7 @@ impl SongRows<'_, '_> {
             row,
             index,
             track_index,
+            item_position: actual_index,
             number,
             shift,
             look: widgets::RowLook {
@@ -1794,7 +1797,10 @@ impl fastframe_ui::TableDelegate for SongRows<'_, '_> {
         let palette = self.app.palette;
         let track_row = view.track_row(drawn);
         let look = drawn.look;
-        let menu_id = view.rows_id.with(("row-menu", drawn.track_index));
+        // By the song's place in the list: `track_index` is a place in what
+        // the view plays, which an unplayable song has none of and borrows
+        // another row's.
+        let menu_id = view.rows_id.with(("row-menu", drawn.item_position));
         // Each cell keeps the insets the song lists always had, from where
         // the look's padding starts its text (as the headings' do), across
         // the row's whole height. A painted cell has no Ui of its own:

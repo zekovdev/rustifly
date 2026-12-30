@@ -2312,6 +2312,7 @@ impl Worker {
         commands: mpsc::UnboundedSender<Command>,
         waker: Waker,
     ) -> Self {
+        let release_dirs = dirs.clone();
         Self {
             soloist_output_volume: crate::soloist::OutputVolume::default(),
             soloist: None,
@@ -2340,7 +2341,10 @@ impl Worker {
             web_client_id,
             api: Arc::new(ApiGateway::new(http.clone(), activity)),
             made_for_you: Arc::new(crate::made_for_you::MadeForYou::new(http.clone())),
-            new_releases: Arc::new(crate::new_releases::NewReleases::new(http.clone())),
+            new_releases: Arc::new(crate::new_releases::NewReleases::new(
+                http.clone(),
+                Some(release_dirs),
+            )),
             connect: Arc::default(),
             receiver_discovery: None,
             background_session: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -3993,7 +3997,11 @@ impl Worker {
         self.signed_in = false;
         self.rootlist_pending = false;
         self.made_for_you = Arc::new(crate::made_for_you::MadeForYou::new(self.http.clone()));
-        self.new_releases = Arc::new(crate::new_releases::NewReleases::new(self.http.clone()));
+        self.new_releases.retire();
+        self.new_releases = Arc::new(crate::new_releases::NewReleases::new(
+            self.http.clone(),
+            Some(self.dirs.clone()),
+        ));
         self.session.send_modify(|generation| *generation += 1);
         // Friends' names belong to the account that read them.
         self.friend_names = Arc::default();
@@ -5920,7 +5928,10 @@ async fn read_new_releases(
                 return Ok(albums);
             }
             Err(error) => {
-                log::warn!("New releases session read failed; asking the Web API: {error}");
+                log::warn!(
+                    "New releases session read failed (status {:?}); asking the Web API: {error}",
+                    error.status()
+                );
             }
         }
     }
@@ -6117,7 +6128,10 @@ where
             if let ApiError::SignInExpired { api_source } = &error {
                 expired.push(*api_source);
             }
-            log::warn!("Made for you session read failed; trying shared search fallback: {error}");
+            log::warn!(
+                "Made for you session read failed (status {:?}); trying shared search fallback: {error}",
+                error.status()
+            );
             let result = fallback().await;
             if let Err(ApiError::SignInExpired { api_source }) = &result
                 && !expired.contains(api_source)
@@ -10729,7 +10743,7 @@ mod session_tests {
             handle(
                 &api,
                 &crate::made_for_you::MadeForYou::new(crate::http::Http::default()),
-                &crate::new_releases::NewReleases::new(crate::http::Http::default()),
+                &crate::new_releases::NewReleases::new(crate::http::Http::default(), None),
                 &crate::sonos::Controller::default(),
                 None,
                 &background_session,

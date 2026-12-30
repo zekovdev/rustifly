@@ -2015,7 +2015,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::app::AppOptions;
     use crate::paths::AppDirs;
@@ -14770,5 +14770,471 @@ mod tests {
         app.soloist_audio = false;
         assert!(!app.audio_processing_available());
         app.backend.shutdown();
+    }
+
+    /// Actions that reach past the window: other programs, dialogs, the
+    /// account, the network or devices.
+    pub(crate) fn leaves_the_app(action: &Action) -> bool {
+        matches!(
+            action,
+            Action::OpenUrl(_)
+                | Action::OpenGuide(_)
+                | Action::OpenInSpotify(_)
+                | Action::SignIn
+                | Action::SignOut
+                | Action::ConfigurePersonalWebApp
+                | Action::OpenPersonalAppSetup
+                | Action::StartSoloistSetup
+                | Action::EnableSoloist
+                | Action::SetSoloist(_)
+                | Action::RetrySoloist
+                | Action::FinishSoloistSetup
+                | Action::UseBuiltInPlayer
+                | Action::RestartEngine
+                | Action::EnablePlayback
+                | Action::ApplyProxy
+                | Action::CheckForUpdates
+                | Action::DownloadUpdate
+                | Action::InstallUpdate
+                | Action::OpenThemesFolder
+                | Action::ChooseLocalFilesFolder
+                | Action::OpenLocalFilesFolder
+                | Action::ChoosePlaylistCover(_)
+                | Action::UploadPlaylistCover(_)
+                | Action::SetStartWithComputer(_)
+                | Action::RefreshDevices
+                | Action::ListOutputDevices
+                | Action::SetAudioDevice(_)
+                | Action::ActivateReceiver(_)
+                | Action::ClearArtCache
+                | Action::ClearAudioCache
+                | Action::CloseWindow
+                | Action::Quit
+        )
+    }
+
+    /// The warning egui paints over two controls that share one identity.
+    fn clash(shape: &egui::Shape) -> Option<String> {
+        match shape {
+            egui::Shape::Text(text) => {
+                let text = &text.galley.job.text;
+                (text.contains("use of widget ID") || text.contains("use of ID"))
+                    .then(|| text.clone())
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(clash),
+            _ => None,
+        }
+    }
+
+    /// An unplayable song has no place in what a sorted view plays and
+    /// borrowed another row's, so one press opened the menus of both.
+    #[test]
+    fn a_sorted_playlist_opens_the_menu_of_one_song_only() {
+        use egui::accesskit::Action as AccessibleAction;
+        let (ctx, mut app) = accessible_app("one-row-menu");
+        let list = app.playlist_pages.get_mut("pl1").unwrap();
+        // Near the top once sorted by title, with a playable song below it.
+        for item in &mut list.items.items {
+            if let Some(PlayableItem::Track(track)) = &mut item.item
+                && track.name == "Age of Phase"
+            {
+                track.is_playable = Some(false);
+            }
+        }
+        list.items.revision += 1;
+        app.open(Page::Playlist("pl1".into()));
+        app.table_sorts.insert(
+            Page::Playlist("pl1".into()),
+            crate::model::TableSort {
+                column: crate::model::SortColumn::Title,
+                ascending: true,
+            },
+        );
+        accessible_frame(&ctx, &mut app, vec![]);
+        let rows = accessible_frame(&ctx, &mut app, vec![]);
+        let mores: Vec<_> = rows
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some("More"))
+            .filter_map(|(id, node)| Some((*id, node.bounds()?.y0)))
+            .filter(|(_, top)| *top > 250.0 && *top < 700.0)
+            .collect();
+        assert!(mores.len() > 3, "{} rows", mores.len());
+        for (id, _) in mores {
+            for events in [
+                vec![accessible_action(id, AccessibleAction::Click, None)],
+                vec![],
+                vec![keyboard(egui::Key::Escape, egui::Modifiers::NONE)],
+            ] {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1280.0, 800.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.frame_ui(ui),
+                );
+                output.textures_delta.clear();
+                let shared = output.shapes.iter().find_map(|shape| clash(&shape.shape));
+                assert_eq!(shared, None);
+            }
+        }
+        app.backend.shutdown();
+    }
+
+    /// Clicks, types, scrolls, resizes and changes looks at random, always
+    /// the same way for one seed. Nothing may panic or draw two controls
+    /// with one identity. `RUSTIFLY_SEEDS=40..80` tries others.
+    #[test]
+    fn random_use_never_breaks_the_window() {
+        let asked: Option<Vec<u64>> = std::env::var("RUSTIFLY_SEEDS").ok().and_then(|range| {
+            let (from, to) = range.split_once("..")?;
+            Some((from.parse().ok()?..to.parse().ok()?).collect())
+        });
+        let (seeds, steps) = asked.map_or((vec![0, 1, 2], 120), |seeds| (seeds, 500));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let failures = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..seeds.len().min(12) {
+                scope.spawn(|| {
+                    while let Some(&seed) =
+                        seeds.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                    {
+                        let trail = std::sync::Mutex::new(std::collections::VecDeque::new());
+                        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            random_use(seed, steps, &trail)
+                        }));
+                        let trail = trail.lock().unwrap_or_else(|held| held.into_inner());
+                        let problem = match run {
+                            Ok(None) => continue,
+                            Ok(Some(problem)) => problem,
+                            Err(panic) => panic
+                                .downcast_ref::<String>()
+                                .cloned()
+                                .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).into()))
+                                .unwrap_or_else(|| "panic".into()),
+                        };
+                        failures
+                            .lock()
+                            .unwrap()
+                            .push(format!("seed {seed}: {problem}\n    {trail:?}"));
+                    }
+                });
+            }
+        });
+        let failures = failures.into_inner().unwrap();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    fn random_use(
+        seed: u64,
+        steps: usize,
+        trail: &std::sync::Mutex<std::collections::VecDeque<String>>,
+    ) -> Option<String> {
+        const PAGES: &[&str] = &[
+            "home",
+            "top-songs",
+            "new-releases",
+            "search",
+            "liked",
+            "albums",
+            "artists",
+            "podcasts",
+            "episodes",
+            "queue",
+            "settings",
+            "playlist:pl1",
+            "album:al0",
+            "album:al1",
+            "artist:ar0",
+            "artist:ar1",
+            "show:sh0",
+            "radio:spotify:track:tr1",
+        ];
+        const SHOWS: &[&str] = &[
+            "queue",
+            "friends",
+            "lyrics",
+            "devices",
+            "eq",
+            "shortcuts",
+            "recents",
+            "german",
+            "rtl",
+            "scripts",
+            "emoji",
+            "light",
+            "dark",
+            "library-by-you",
+            "folders",
+            "pins",
+            "compact",
+            "settings-equalizer",
+            "settings-look",
+            "edit",
+            "create",
+            "duplicate",
+            "queue-empty",
+            "queue-error",
+            "lyrics-empty",
+            "lyrics-error",
+            "home-loading",
+            "slow-banner",
+            "many-devices",
+            "playing-next",
+            "signed-out",
+            "update",
+            "local-files",
+            "art",
+            "resume",
+            "finite-playlist",
+            "song-top-result",
+            "lyrics-fullscreen",
+            "phone-playing",
+            "premium",
+            "prerelease",
+            "artist-upcoming",
+            "sorted",
+            "undated-mix",
+            "eq-user-presets",
+            "resume-next",
+            "recents-error",
+            "update-ready",
+            "duplicates-mixed",
+            "album-discs",
+            "faster",
+            "local-rows",
+            "presaved",
+            "audio-outputs",
+            "cast-connecting",
+            "sonos-active",
+            "playlist-access",
+            "windows-taskbar",
+            "soloist-ready",
+            "soloist-error",
+            "soloist-settled",
+            "personal-app",
+        ];
+        const KEYS: &[egui::Key] = &[
+            egui::Key::Tab,
+            egui::Key::Enter,
+            egui::Key::Space,
+            egui::Key::Escape,
+            egui::Key::ArrowUp,
+            egui::Key::ArrowDown,
+            egui::Key::ArrowLeft,
+            egui::Key::ArrowRight,
+            egui::Key::Home,
+            egui::Key::End,
+            egui::Key::PageUp,
+            egui::Key::PageDown,
+            egui::Key::Delete,
+            egui::Key::Backspace,
+            egui::Key::A,
+            egui::Key::F,
+            egui::Key::K,
+            egui::Key::L,
+            egui::Key::M,
+            egui::Key::N,
+            egui::Key::P,
+            egui::Key::Q,
+            egui::Key::S,
+            egui::Key::Z,
+            egui::Key::Num1,
+            egui::Key::Num5,
+            egui::Key::Plus,
+            egui::Key::Minus,
+            egui::Key::Slash,
+            egui::Key::F11,
+        ];
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut roll = move |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as usize % below.max(1)
+        };
+        let (ctx, mut app) = accessible_app(&format!("random-{seed}"));
+        app.stay_inside = true;
+        let note = |what: String| {
+            let mut trail = trail.lock().unwrap();
+            if trail.len() == 14 {
+                trail.pop_front();
+            }
+            trail.push_back(what);
+        };
+        let mut size = egui::vec2(1280.0, 800.0);
+        let mut targets: Vec<egui::Pos2> = Vec::new();
+        let mut time = 0.0;
+        let mut problem = None;
+        for step in 0..steps {
+            let mut frames: Vec<Vec<egui::Event>> = Vec::new();
+            let at = if targets.is_empty() || roll(6) == 0 {
+                egui::pos2(roll(size.x as usize) as f32, roll(size.y as usize) as f32)
+            } else {
+                targets[roll(targets.len())]
+            };
+            let modifiers = match roll(6) {
+                0 => egui::Modifiers::COMMAND | egui::Modifiers::CTRL,
+                1 => egui::Modifiers::SHIFT,
+                2 => egui::Modifiers::ALT,
+                _ => egui::Modifiers::NONE,
+            };
+            let press = |button, pressed, pos| egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers,
+            };
+            match roll(22) {
+                0..=7 => {
+                    let button = if roll(5) == 0 {
+                        egui::PointerButton::Secondary
+                    } else {
+                        egui::PointerButton::Primary
+                    };
+                    note(format!("{step} {button:?} {at:?} {modifiers:?}"));
+                    frames.push(vec![egui::Event::PointerMoved(at)]);
+                    frames.push(vec![press(button, true, at)]);
+                    frames.push(vec![press(button, false, at)]);
+                }
+                8 => {
+                    let to = egui::pos2(roll(size.x as usize) as f32, roll(size.y as usize) as f32);
+                    note(format!("{step} drag {at:?} {to:?}"));
+                    frames.push(vec![
+                        egui::Event::PointerMoved(at),
+                        press(egui::PointerButton::Primary, true, at),
+                    ]);
+                    frames.push(vec![egui::Event::PointerMoved(at + (to - at) * 0.5)]);
+                    frames.push(vec![egui::Event::PointerMoved(to)]);
+                    frames.push(vec![press(egui::PointerButton::Primary, false, to)]);
+                }
+                9..=11 => {
+                    let key = KEYS[roll(KEYS.len())];
+                    note(format!("{step} {key:?} {modifiers:?}"));
+                    frames.push(vec![keyboard(key, modifiers)]);
+                }
+                12 => {
+                    let text = [
+                        "a",
+                        "ß",
+                        "日本",
+                        "👩\u{200d}🎤",
+                        "שלום",
+                        "  ",
+                        "night (live)",
+                    ];
+                    let text = text[roll(text.len())];
+                    note(format!("{step} text {text:?}"));
+                    frames.push(vec![egui::Event::Text(text.into())]);
+                }
+                13 | 14 => {
+                    let delta = egui::vec2(0.0, (roll(2400) as f32) - 1600.0);
+                    note(format!("{step} wheel {at:?} {delta:?}"));
+                    frames.push(vec![
+                        egui::Event::PointerMoved(at),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta,
+                            phase: egui::TouchPhase::Move,
+                            modifiers,
+                            source: egui::MouseWheelSource::Unknown,
+                        },
+                    ]);
+                }
+                15 => {
+                    size = [
+                        egui::vec2(1280.0, 800.0),
+                        egui::vec2(760.0, 520.0),
+                        egui::vec2(480.0, 360.0),
+                        egui::vec2(1920.0, 1080.0),
+                        egui::vec2(900.0, 1400.0),
+                    ][roll(5)];
+                    note(format!("{step} size {size:?}"));
+                }
+                16 => {
+                    let skin = crate::skin::Skin::ALL[roll(crate::skin::Skin::ALL.len())];
+                    note(format!("{step} {skin:?}"));
+                    app.actions.push(Action::SetSkin(skin));
+                }
+                17 | 18 => {
+                    let page = PAGES[roll(PAGES.len())];
+                    note(format!("{step} page {page}"));
+                    if let Some(page) = Page::decode(page) {
+                        app.open(page);
+                    }
+                }
+                19 => {
+                    let page = roll(6);
+                    note(format!("{step} studio {page}"));
+                    crate::ui::studio::open(&ctx, page);
+                }
+                20 => {
+                    note(format!("{step} play here"));
+                    play_here(&mut app);
+                    app.local.playback = crate::player::Playback::Playing;
+                }
+                _ => {
+                    let show = SHOWS[roll(SHOWS.len())];
+                    note(format!("{step} show {show}"));
+                    apply_flags(&mut app, None, Some(show));
+                }
+            }
+            frames.push(Vec::new());
+            for events in frames {
+                time += 1.0 / 30.0;
+                app.background_frame(&ctx);
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.frame_ui(ui),
+                );
+                output.textures_delta.clear();
+                if problem.is_none()
+                    && let Some(text) = output.shapes.iter().find_map(|s| clash(&s.shape))
+                {
+                    problem = Some(format!(
+                        "{text} on {}, window {size:?}",
+                        app.page().encode()
+                    ));
+                }
+                let shapes = ctx.tessellate(output.shapes, output.pixels_per_point);
+                for shape in &shapes {
+                    if let egui::epaint::Primitive::Mesh(mesh) = &shape.primitive {
+                        assert!(
+                            mesh.vertices
+                                .iter()
+                                .all(|v| v.pos.x.is_finite() && v.pos.y.is_finite()),
+                            "a shape at no finite place"
+                        );
+                    }
+                }
+                if let Some(tree) = output.platform_output.accesskit_update {
+                    let scale = f64::from(output.pixels_per_point);
+                    targets = tree
+                        .nodes
+                        .iter()
+                        .filter(|(_, node)| node.supports_action(egui::accesskit::Action::Click))
+                        .filter_map(|(_, node)| node.bounds())
+                        .map(|b| {
+                            egui::pos2(
+                                ((b.x0 + b.x1) / 2.0 / scale) as f32,
+                                ((b.y0 + b.y1) / 2.0 / scale) as f32,
+                            )
+                        })
+                        .filter(|p| p.x > 0.0 && p.y > 0.0 && p.x < size.x && p.y < size.y)
+                        .collect();
+                }
+            }
+        }
+        app.backend.shutdown();
+        problem
     }
 }

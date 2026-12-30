@@ -818,6 +818,13 @@ pub struct HomeData {
     pub made_for_you_loading: bool,
     /// Whether playback was ready when the current shelf request began.
     pub made_for_you_session_requested: bool,
+    /// Until when both session shelves wait for the playback session that is
+    /// connecting, and whether the wait was a forced refresh. Asking without
+    /// it reads stand-ins that the session's own answer replaces at once.
+    pub session_shelves_wait: Option<(std::time::Instant, bool)>,
+    /// A sign-in is about to start the playback session, which has not
+    /// reported anything yet.
+    pub session_expected: bool,
     pub top_mixes: Loadable<Vec<Playlist>>,
     /// The latest releases from followed artists, newest first.
     pub new_releases: Loadable<Vec<Album>>,

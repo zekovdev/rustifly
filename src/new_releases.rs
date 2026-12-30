@@ -8,13 +8,14 @@
 //! read: the mutation that marks its items as seen is never sent, so reading
 //! here leaves the bell in Spotify's apps as it was.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use librespot_core::Session;
 
 use crate::api::ApiError;
 use crate::api::models::{Album, ArtistRef, Image};
 use crate::http::Http;
+use crate::paths::AppDirs;
 
 const ENDPOINT: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
 const QUERY_HASH: &str = "d889c8c936ab192af8ced595427f5ba2acdf63478fdc0a181c8d477f8322630e";
@@ -28,20 +29,41 @@ pub const LIMIT: usize = 50;
 pub const FALLBACK_ARTISTS: usize = 50;
 
 /// How long the Web API stand-in's answer is kept: it costs a request for
-/// each followed artist, and releases come out once a day at most.
+/// each followed artist, and releases come out once a day at most. It is kept
+/// on disk too, so a restart does not ask for every artist again.
 const FALLBACK_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// The feed reader, with the Web API stand-in's last answer for one account.
 pub struct NewReleases {
     http: Http,
-    fallback: tokio::sync::Mutex<Option<(String, Instant, Vec<Album>)>>,
+    fallback: tokio::sync::Mutex<Option<(String, Fallback)>>,
+    /// Set at sign-out, after which nothing of the account is written.
+    retired: std::sync::atomic::AtomicBool,
+    dirs: Option<AppDirs>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Fallback {
+    /// When Spotify answered, in seconds since 1970.
+    read_at: i64,
+    albums: Vec<Album>,
+}
+
+impl Fallback {
+    fn is_recent(&self, now: i64) -> bool {
+        // A clock set back since makes an answer look younger than new.
+        (0..FALLBACK_AGE.as_secs() as i64).contains(&(now - self.read_at))
+    }
 }
 
 impl NewReleases {
-    pub fn new(http: Http) -> Self {
+    /// Without `dirs` nothing is kept on disk.
+    pub fn new(http: Http, dirs: Option<AppDirs>) -> Self {
         Self {
             http,
+            dirs,
             fallback: tokio::sync::Mutex::default(),
+            retired: Default::default(),
         }
     }
 
@@ -54,18 +76,46 @@ impl NewReleases {
             })?
     }
 
-    /// The Web API stand-in's answer for `account`, while it is recent.
+    /// The Web API stand-in's answer for `account`, while it is recent: the
+    /// one this run read, or the one an earlier run left on disk.
     pub async fn cached_fallback(&self, account: &str) -> Option<Vec<Album>> {
-        self.fallback
-            .lock()
-            .await
-            .as_ref()
-            .filter(|(owner, at, _)| owner == account && at.elapsed() < FALLBACK_AGE)
-            .map(|(_, _, albums)| albums.clone())
+        let now = jiff::Timestamp::now().as_second();
+        let mut kept = self.fallback.lock().await;
+        if kept.as_ref().is_none_or(|(owner, _)| owner != account)
+            && let Some(dirs) = &self.dirs
+        {
+            let file = dirs.releases_cache_file(account);
+            *kept = crate::account_cache::read::<Fallback>(&file, account)
+                .await
+                .map(|fallback| (account.to_owned(), fallback));
+        }
+        kept.as_ref()
+            .filter(|(_, fallback)| fallback.is_recent(now))
+            .map(|(_, fallback)| fallback.albums.clone())
     }
 
     pub async fn keep_fallback(&self, account: &str, albums: &[Album]) {
-        *self.fallback.lock().await = Some((account.to_owned(), Instant::now(), albums.to_vec()));
+        let mut kept = self.fallback.lock().await;
+        let fallback = Fallback {
+            read_at: jiff::Timestamp::now().as_second(),
+            albums: albums.to_vec(),
+        };
+        if let Some(dirs) = &self.dirs
+            && !self.retired.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            let file = dirs.releases_cache_file(account);
+            let cache = crate::account_cache::Cache::new(account.to_owned(), fallback.clone());
+            if let Err(error) = crate::account_cache::write(&file, &cache).await {
+                log::debug!("could not keep the new releases: {error}");
+            }
+        }
+        *kept = Some((account.to_owned(), fallback));
+    }
+
+    /// Stops writing the account's answers, before its caches are removed.
+    pub fn retire(&self) {
+        self.retired
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -94,6 +144,8 @@ async fn read_feed(session: &Session, http: &Http) -> Result<Vec<Album>, ApiErro
         return Err(ApiError::RateLimited);
     }
     if !status.is_success() {
+        let reason = crate::http::refusal_reason(response).await;
+        log::warn!("Spotify refused the new releases feed ({status}): {reason}");
         return Err(ApiError::Status {
             status: status.as_u16(),
             message: "Spotify couldn't load new releases through the playback session.".into(),
@@ -260,6 +312,47 @@ pub fn merge_artist_releases(pages: Vec<Vec<Album>>) -> Vec<Album> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Each start asked Spotify about every followed artist again.
+    #[tokio::test]
+    async fn a_restart_reuses_a_recent_answer_of_the_same_account_only() {
+        let root = std::env::temp_dir().join(format!("rustifly-releases-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dirs = AppDirs {
+            config: root.join("config"),
+            state: root.join("state"),
+            cache: root.join("cache"),
+        };
+        let start = || NewReleases::new(Http::default(), Some(dirs.clone()));
+        let albums = vec![Album {
+            id: "one".into(),
+            ..Default::default()
+        }];
+        let first = start();
+        assert!(first.cached_fallback("alice").await.is_none());
+        first.keep_fallback("alice", &albums).await;
+        assert_eq!(start().cached_fallback("alice").await, Some(albums.clone()));
+        assert!(start().cached_fallback("bob").await.is_none());
+
+        let retired = start();
+        retired.retire();
+        retired.keep_fallback("bob", &albums).await;
+        assert!(!dirs.releases_cache_file("bob").exists());
+
+        let answer = Fallback {
+            read_at: 10_000,
+            albums,
+        };
+        for (now, recent) in [
+            (9_999, false),
+            (10_000, true),
+            (13_599, true),
+            (13_600, false),
+        ] {
+            assert_eq!(answer.is_recent(now), recent, "{now}");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     fn feed_item(uri: &str, name: &str, kind: &str, date: &str) -> serde_json::Value {
         json!({
