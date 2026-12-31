@@ -34,4 +34,9 @@ Confirm-PayloadCase 34404 AMD64 1MB $false
 Confirm-PayloadCase 34404 AMD64 8MB $false $true
 [xml]$wix=Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $root 'rustifly.wxs')
 if (!$wix.SelectSingleNode("//*[@Id='RustiflyNeedsSpace']") -or $wix.SelectSingleNode("//*[@Id='ARPNOREPAIR']")) { throw 'Missing MSI repair or storage check' }
+$spaceCheck = $wix.SelectSingleNode("//*[local-name()='InstallExecuteSequence']/*[@Action='RustiflyNeedsSpace']")
+if (!$spaceCheck -or $spaceCheck.After -ne 'CostFinalize' -or
+    $spaceCheck.Condition -ne 'OutOfDiskSpace = 1 AND NOT (REMOVE = "ALL")') {
+    throw 'MSI must allow OutOfDiskSpace=0 and uninstall even when space is low'
+}
 'Passed six in-memory payload checks and MSI XML checks.'

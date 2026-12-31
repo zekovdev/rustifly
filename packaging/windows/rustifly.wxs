@@ -315,8 +315,9 @@
     <CustomAction Id="RustiflyNeedsSpace"
       Error="Windows needs more space to install [ProductName] and keep a rollback copy. Free some space, then reopen this installer. Choose Repair to restore an existing installation. Your profile stays in place." />
     <InstallExecuteSequence>
+      <!-- CostFinalize sets "0" on success. A bare property tests presence. -->
       <Custom Action="RustiflyNeedsSpace" After="CostFinalize"
-        Condition='OutOfDiskSpace AND NOT (REMOVE = "ALL")' />
+        Condition='OutOfDiskSpace = 1 AND NOT (REMOVE = "ALL")' />
       <!-- The package being replaced in an update has nothing to check. -->
       <Custom Action="CheckRunningCopy" Before="InstallValidate" Condition="NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="RemoveUpdateLeftovers" Before="RemoveFiles"
