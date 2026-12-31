@@ -1,5 +1,13 @@
 # Offline checks for Windows
 
+## Isolated test runs
+
+From the project root, run `python -B tools/perf/run_tests.py --scratch D:/Temp/rustifly -- --all-targets --all-features`.
+The runner uses the pinned compiler and removes its per-run directory, including
+test profiles and build output, when Cargo returns or fails. To reuse an existing
+build cache across runs, set `CARGO_TARGET_DIR` explicitly. The caller owns that
+cache and its cleanup.
+
 ## Optional profile-guided builds
 
 The standard Windows x64 build runs on baseline x64 CPUs. For a profile-guided
