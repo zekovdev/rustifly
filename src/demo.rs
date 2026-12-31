@@ -86,7 +86,6 @@ const TRACKS: &[&str] = &[
 
 /// Invented Hebrew and Arabic titles for `--demo-show rtl`: whole lines,
 /// lines mixed with English, numbers, brackets, and punctuation.
-#[cfg(feature = "demo")]
 const RTL_TRACKS: &[(&str, &str, &str)] = &[
     ("שיר ישן (גרסה חיה)", "להקת הים", "גלים, 2024"),
     ("Song 12 שיר ישן, part 3", "Kasia & נועה", "Sessions: חלק ב"),
@@ -303,13 +302,10 @@ fn page<T>(items: Vec<T>) -> ApiPage<T> {
     }
 }
 
-#[cfg(feature = "demo")]
 const DEMO_LOCAL_FOUND: &str = "spotify:local:Demo+Artist:Home+Recordings:Kitchen+Demo:184";
-#[cfg(feature = "demo")]
 const DEMO_LOCAL_MISSING: &str = "spotify:local:Demo+Artist:Home+Recordings:Lost+Take:203";
 
 /// Makes the third and fifth rows of `playlist:pl1` local files.
-#[cfg(feature = "demo")]
 fn demo_local_rows(app: &mut App) {
     let Some(page) = app.playlist_pages.get_mut("pl1") else {
         return;
@@ -792,7 +788,6 @@ pub fn populate(app: &mut App) {
     }
 }
 
-#[cfg(feature = "demo")]
 fn cast_devices(app: &mut App, connecting: bool) {
     app.show_devices = true;
     app.receivers.push(crate::zeroconf::Receiver {
@@ -894,7 +889,6 @@ fn sample_lyrics() -> crate::lyrics::Lyrics {
 
 /// Invented friends for `--demo-show friends`: one listening now, long
 /// titles in two scripts, and each kind of place a song plays from.
-#[cfg(feature = "demo")]
 fn demo_friends() -> Vec<crate::session_reads::FriendActivity> {
     let now = jiff::Timestamp::now().as_millisecond();
     let friend = |name: &str,
@@ -972,7 +966,6 @@ fn demo_friends() -> Vec<crate::session_reads::FriendActivity> {
 /// Applies `--demo-page` and `--demo-show`.
 /// Makes the displayed song this computer's playback, with that song's own
 /// metadata, so the player bar draws the same as without it.
-#[cfg(feature = "demo")]
 fn play_here(app: &mut App) {
     app.local_ready = true;
     let now = app.now_playing();
@@ -1005,7 +998,6 @@ fn play_here(app: &mut App) {
 /// through the mids and highs, a bright hi-hat hiss and pink noise
 /// beneath, so a visualizer shows peaks across the whole range rather
 /// than a slope from the bass.
-#[cfg(feature = "demo")]
 pub(crate) fn demo_sound() -> Vec<f64> {
     // Frequency and level of each partial, uneven on purpose so
     // neighbouring bands stand at different heights.
@@ -1067,12 +1059,10 @@ pub(crate) fn demo_sound() -> Vec<f64> {
 }
 
 /// A Client ID of the right shape that Spotify never issued.
-#[cfg(feature = "demo")]
 const DEMO_CLIENT_ID: &str = "0123456789abcdef0123456789abcdef";
 
 /// Select sample pages and UI states for deterministic, unauthenticated demos.
 /// The By You fixtures cover owned rows and an intentionally unmatched search.
-#[cfg(feature = "demo")]
 pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
     if matches!(page, Some("prerelease" | "prerelease-fog-lake")) {
         let uri = "spotify:prerelease:0kRaNkRxpO16BjxJU0IQAL";
@@ -1601,6 +1591,18 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     crate::updates::Prepared::sample(installation, "0.18.0"),
                 ));
                 app.show_update = true;
+            }
+            // Display the confirmation only. Demo actions cannot hand off a package.
+            "previous-ready" => {
+                let installation = crate::updates::Installation {
+                    executable: "/opt/rustifly/rustifly".into(),
+                    kind: crate::updates::Kind::Portable,
+                };
+                app.demo_settings_filter = Some(format!("Rustifly {}", env!("CARGO_PKG_VERSION")));
+                app.settings.previous_version = Some("3.0.1".into());
+                app.previous = crate::updates::Previous::Ready(Box::new(
+                    crate::updates::Prepared::sample(installation, "3.0.1"),
+                ));
             }
             // Settings filtered down to the automatic update switch.
             "settings-updates" => {
@@ -14794,6 +14796,9 @@ pub(crate) mod tests {
                 | Action::EnablePlayback
                 | Action::ApplyProxy
                 | Action::CheckForUpdates
+                | Action::PreparePrevious
+                | Action::CancelPrevious
+                | Action::InstallPrevious
                 | Action::DownloadUpdate
                 | Action::InstallUpdate
                 | Action::OpenThemesFolder

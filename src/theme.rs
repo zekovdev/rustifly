@@ -475,7 +475,7 @@ pub fn install(ctx: &egui::Context) {
     egui_extras::install_image_loaders(ctx);
     fastframe_icons::install::<Icon>(ctx);
     fastframe_titlebar::install(ctx);
-    // Keep embedded SVG UI icon textures permanently cached across hover
+    // Keep embedded SVG UI icon textures cached across hover
     // transitions instead of letting egui's default loader evict secondary
     // icon sizes every pass (which re-rasterises with resvg and re-uploads
     // GPU textures on every row hover).
@@ -489,29 +489,74 @@ struct SvgVariant {
     options: egui::TextureOptions,
     size: Vec2,
     handle: egui::TextureHandle,
+    last_use: u64,
 }
+
+const SVG_CACHE_BYTES: usize = 4 * 1024 * 1024;
+const SVG_CACHE_COUNT: usize = 512;
 
 #[derive(Default)]
 struct SvgCacheMap {
     by_uri: std::collections::HashMap<String, Vec<SvgVariant>>,
     count: usize,
+    bytes: usize,
+    clock: u64,
 }
 
 impl SvgCacheMap {
-    fn insert(&mut self, uri: &str, item: SvgVariant) {
-        if self.count >= 512 {
-            self.by_uri.clear();
-            self.count = 0;
-        }
+    fn get(
+        &mut self,
+        uri: &str,
+        hint: egui::load::SizeHint,
+        options: egui::TextureOptions,
+    ) -> Option<egui::load::SizedTexture> {
+        let item = self
+            .by_uri
+            .get_mut(uri)?
+            .iter_mut()
+            .find(|v| v.hint == hint && v.options == options)?;
+        self.clock += 1;
+        item.last_use = self.clock;
+        Some(egui::load::SizedTexture::new(item.handle.id(), item.size))
+    }
+
+    fn insert(&mut self, uri: &str, mut item: SvgVariant) {
+        self.clock += 1;
+        item.last_use = self.clock;
+        self.bytes += item.handle.byte_size();
         let variants = self.by_uri.entry(uri.to_owned()).or_default();
         if let Some(existing) = variants
             .iter_mut()
             .find(|v| v.hint == item.hint && v.options == item.options)
         {
+            self.bytes -= existing.handle.byte_size();
             *existing = item;
         } else {
             variants.push(item);
             self.count += 1;
+        }
+        // Only scan on overflow. Hits need neither a key clone nor a timer.
+        while self.count > SVG_CACHE_COUNT || self.bytes > SVG_CACHE_BYTES {
+            let Some((key, index, _)) = self
+                .by_uri
+                .iter()
+                .flat_map(|(key, group)| {
+                    group
+                        .iter()
+                        .enumerate()
+                        .map(move |(i, v)| (key, i, v.last_use))
+                })
+                .min_by_key(|(_, _, last)| *last)
+            else {
+                break;
+            };
+            let key = key.clone();
+            let group = self.by_uri.get_mut(&key).unwrap();
+            self.bytes -= group.swap_remove(index).handle.byte_size();
+            self.count -= 1;
+            if group.is_empty() {
+                self.by_uri.remove(&key);
+            }
         }
     }
 }
@@ -536,24 +581,25 @@ impl egui::load::TextureLoader for SvgIconTextureLoader {
         if !(uri.starts_with("bytes://") && uri.ends_with(".svg")) {
             return Err(egui::load::LoadError::NotSupported);
         }
-        if let Ok(guard) = self.cache.lock()
-            && let Some(item) = guard.by_uri.get(uri).and_then(|items| {
-                items
-                    .iter()
-                    .find(|v| v.hint == size_hint && v.options == texture_options)
-            })
+        if let Ok(mut guard) = self.cache.lock()
+            && let Some(texture) = guard.get(uri, size_hint, texture_options)
         {
-            return Ok(egui::load::TexturePoll::Ready {
-                texture: egui::load::SizedTexture::new(item.handle.id(), item.size),
-            });
+            return Ok(egui::load::TexturePoll::Ready { texture });
         }
         match ctx.try_load_image(uri, size_hint)? {
             egui::load::ImagePoll::Pending { size } => {
                 Ok(egui::load::TexturePoll::Pending { size })
             }
             egui::load::ImagePoll::Ready { image } => {
+                if image.pixels().len() > SVG_CACHE_BYTES / size_of::<Color32>() {
+                    // Leave oversized illustrations to the normal texture loader.
+                    return Err(egui::load::LoadError::NotSupported);
+                }
                 let source_size = image.source_size();
                 let handle = ctx.load_texture(uri, image, texture_options);
+                // The texture delta owns the pixels until upload. Keep the SVG
+                // source and cached handles, not a second raster for every size.
+                crate::images::forget_decoded(ctx, uri);
                 let texture = egui::load::SizedTexture::new(handle.id(), source_size);
                 if let Ok(mut guard) = self.cache.lock() {
                     guard.insert(
@@ -563,6 +609,7 @@ impl egui::load::TextureLoader for SvgIconTextureLoader {
                             options: texture_options,
                             size: source_size,
                             handle,
+                            last_use: 0,
                         },
                     );
                 }
@@ -576,6 +623,7 @@ impl egui::load::TextureLoader for SvgIconTextureLoader {
             && let Some(removed) = guard.by_uri.remove(uri)
         {
             guard.count -= removed.len();
+            guard.bytes -= removed.iter().map(|v| v.handle.byte_size()).sum::<usize>();
         }
     }
 
@@ -586,14 +634,7 @@ impl egui::load::TextureLoader for SvgIconTextureLoader {
     }
 
     fn byte_size(&self) -> usize {
-        self.cache.lock().map_or(0, |guard| {
-            guard
-                .by_uri
-                .values()
-                .flatten()
-                .map(|v| v.handle.byte_size())
-                .sum()
-        })
+        self.cache.lock().map_or(0, |guard| guard.bytes)
     }
 }
 
@@ -1510,6 +1551,16 @@ pub fn tab_button(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, chosen: bo
         button = button.icon(icon.image(Color32::WHITE, 15.0));
     }
     ui.add(button)
+}
+
+/// Fullscreen lyrics always draw on a dark surface, even with a light app theme.
+pub(crate) fn overlay_tab(ui: &mut egui::Ui, label: &str, chosen: bool) -> Response {
+    ui.add(
+        fastframe_ui::Button::new(label)
+            .selected(chosen)
+            .size(fastframe_ui::Size::Small)
+            .style(&crate::look::OVERLAY_TAB),
+    )
 }
 
 /// A [`soft_button`] whose icon turns into a cross on hover, allowing the
@@ -2580,6 +2631,97 @@ pub(crate) mod tests {
             out.textures_delta.clear();
         }
         assert_eq!(load_id(hover), hover_id);
+    }
+
+    #[test]
+    fn svg_upload_releases_the_cpu_image() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let held = || {
+            ctx.loaders()
+                .image
+                .lock()
+                .iter()
+                .map(|l| l.byte_size())
+                .sum::<usize>()
+        };
+        let before = held();
+        let id = || match ctx.try_load_texture(
+            Icon::PlayFilled.uri(),
+            egui::TextureOptions::LINEAR,
+            egui::load::SizeHint::Size {
+                width: 64,
+                height: 64,
+                maintain_aspect_ratio: true,
+            },
+        ) {
+            Ok(egui::load::TexturePoll::Ready { texture }) => texture.id,
+            _ => panic!("missing play icon"),
+        };
+        let first = id();
+        assert_eq!(id(), first);
+        assert_eq!(held(), before);
+    }
+
+    #[test]
+    fn svg_budget_counts_bytes_and_forgetting() {
+        use egui::load::TextureLoader;
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let loader = SvgIconTextureLoader::default();
+        for n in 0..5 {
+            let uri = format!("bytes://large-{n}.svg");
+            ctx.include_bytes(uri.clone(), &b"<svg xmlns='http://www.w3.org/2000/svg' width='512' height='512'><rect width='512' height='512'/></svg>"[..]);
+            loader
+                .load(
+                    &ctx,
+                    &uri,
+                    egui::TextureOptions::LINEAR,
+                    egui::load::SizeHint::default(),
+                )
+                .unwrap();
+        }
+        assert_eq!(loader.byte_size(), SVG_CACHE_BYTES);
+        loader.forget("bytes://large-0.svg");
+        assert_eq!(loader.byte_size(), SVG_CACHE_BYTES);
+        loader.forget("bytes://large-4.svg");
+        assert_eq!(loader.byte_size(), 3 * 1024 * 1024);
+        loader.forget_all();
+        assert_eq!(loader.byte_size(), 0);
+    }
+
+    #[test]
+    fn svg_overflow_preserves_a_hot_variant() {
+        use egui::load::TextureLoader;
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let loader = SvgIconTextureLoader::default();
+        let id = |n: u32| {
+            let uri = format!("bytes://test-{n}.svg");
+            ctx.include_bytes(uri.clone(), &b"<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>"[..]);
+            match loader
+                .load(
+                    &ctx,
+                    &uri,
+                    egui::TextureOptions::LINEAR,
+                    egui::load::SizeHint::default(),
+                )
+                .unwrap()
+            {
+                egui::load::TexturePoll::Ready { texture } => texture.id,
+                _ => panic!("missing variant"),
+            }
+        };
+        let hot = id(0);
+        let cold = id(1);
+        for n in 2..512 {
+            id(n);
+        }
+        assert_eq!(id(0), hot);
+        id(512);
+        assert_eq!(id(0), hot);
+        assert_ne!(id(1), cold);
+        assert_eq!(loader.byte_size(), 512 * 8 * 8 * 4);
     }
 
     /// Draws a play disc's spinner in one frame at `time` (or nothing, for a

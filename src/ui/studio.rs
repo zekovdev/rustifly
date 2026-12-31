@@ -10,7 +10,7 @@ use crate::{
 use egui::{Context, Id, Ui};
 use std::collections::{BTreeMap, HashSet};
 
-mod inspector;
+pub(super) mod inspector;
 
 fn key() -> Id {
     Id::unique("rustifly-studio-tab")
@@ -1416,13 +1416,32 @@ fn one_edit<T: PartialEq>(a: &[T], b: &[T]) -> bool {
     a[i + 1..] == b[i + 1..]
         || (i + 1 < a.len() && a[i] == b[i + 1] && a[i + 1] == b[i] && a[i + 2..] == b[i + 2..])
 }
+#[derive(Default, Clone)]
+struct SearchIndex {
+    revision: u64,
+    len: usize,
+    bytes: usize,
+    entries: std::collections::HashMap<usize, String>,
+}
 pub(super) fn instant(app: &mut App, ui: &mut Ui) -> bool {
     let query = search_text(app.search.query.trim());
     let list = &app.library.liked;
     if query.len() < 2 || list.items.is_empty() {
         return false;
     }
-    let id = key().with("local-hits");
+    let id = key().with(("local-hits", app.user_id()));
+    let index_id = id.with("search-index");
+    let mut index = ui
+        .ctx()
+        .data_mut(|d| d.remove_temp::<SearchIndex>(index_id))
+        .unwrap_or_default();
+    if index.revision != list.revision || index.len != list.items.len() {
+        index = SearchIndex {
+            revision: list.revision,
+            len: list.items.len(),
+            ..Default::default()
+        };
+    }
     let mut hits = ui
         .ctx()
         .data_mut(|d| d.remove_temp::<Hits>(id))
@@ -1449,16 +1468,29 @@ pub(super) fn instant(app: &mut App, ui: &mut Ui) -> bool {
         if track.uri.is_empty() || (!app.settings.allow_explicit && track.explicit) {
             continue;
         }
-        let mut text = search_text(&track.name);
-        if let Some(album) = &track.album {
-            text.push(' ');
-            text.push_str(&search_text(&album.name));
-        }
-        for artist in &track.artists {
-            text.push(' ');
-            text.push_str(&search_text(&artist.name));
-        }
-        match words_match(&query, &text) {
+        let temp;
+        let text = if let Some(s) = index.entries.get(&i) {
+            s.as_str()
+        } else {
+            let mut s = search_text(&track.name);
+            if let Some(album) = &track.album {
+                s.push(' ');
+                s.push_str(&search_text(&album.name));
+            }
+            for artist in &track.artists {
+                s.push(' ');
+                s.push_str(&search_text(&artist.name));
+            }
+            let charge = s.capacity() + 64;
+            if index.bytes + charge <= 256 * 1024 {
+                index.bytes += charge;
+                index.entries.entry(i).or_insert(s).as_str()
+            } else {
+                temp = s;
+                temp.as_str()
+            }
+        };
+        match words_match(&query, text) {
             Some(false) => hits.exact.push(i),
             Some(true) if hits.near.len() < 4 => hits.near.push(i),
             _ => {}
@@ -1478,16 +1510,20 @@ pub(super) fn instant(app: &mut App, ui: &mut Ui) -> bool {
         );
         for &i in hits.exact.iter().chain(&hits.near).take(4) {
             let t = &list.items[i].track;
-            if crate::theme::choice(
-                ui,
-                false,
-                format!(
-                    "{}  ·  {}",
-                    t.name,
-                    t.artists.first().map_or("", |a| &a.name)
-                ),
-            )
-            .clicked()
+            if ui
+                .push_id((t.uri.as_str(), i), |ui| {
+                    crate::theme::choice(
+                        ui,
+                        false,
+                        format!(
+                            "{}  ·  {}",
+                            t.name,
+                            t.artists.first().map_or("", |a| &a.name)
+                        ),
+                    )
+                })
+                .inner
+                .clicked()
             {
                 app.actions.push(Action::PlayUris {
                     uris: vec![t.uri.clone()],
@@ -1497,7 +1533,10 @@ pub(super) fn instant(app: &mut App, ui: &mut Ui) -> bool {
         }
         ui.add_space(12.);
     }
-    ui.ctx().data_mut(|d| d.insert_temp(id, hits));
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(id, hits);
+        d.insert_temp(index_id, index);
+    });
     any
 }
 

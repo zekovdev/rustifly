@@ -318,6 +318,9 @@ impl App {
                     let songs = self.radio_pages[seed].songs.get();
                     crate::mix::remember(&mut self.dj_heard, songs.map_or(&[][..], Vec::as_slice));
                     if let Some(tracks) = songs {
+                        crate::mix::remember_recordings(&mut self.dj_recordings, tracks);
+                    }
+                    if let Some(tracks) = songs {
                         self.studio.archive(tracks);
                     }
                     self.session_dirty = true;

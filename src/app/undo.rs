@@ -4,8 +4,13 @@ use std::time::Duration;
 
 enum Removed {
     Queue {
-        after: Vec<String>,
+        after: u64,
         rows: Vec<(usize, PlayableItem)>,
+    },
+    Move {
+        after: u64,
+        from: usize,
+        to: usize,
     },
     Playlist {
         id: String,
@@ -39,10 +44,54 @@ impl App {
             self.offer_undo(Removed::Saved(tracks));
         }
     }
+    fn queue_revision(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut rev = std::hash::DefaultHasher::new();
+        self.manual_queue.hash(&mut rev);
+        match self.target() {
+            super::Target::Local => 0u8.hash(&mut rev),
+            super::Target::Remote(id) => {
+                1u8.hash(&mut rev);
+                id.hash(&mut rev);
+            }
+        }
+        rev.finish()
+    }
+
+    pub(super) fn move_manual(&mut self, from: usize, at: usize, queued: usize, remember: bool) {
+        if at == from || from >= self.manual_queue.len() || at >= self.manual_queue.len() {
+            return;
+        }
+        let uri = self.manual_queue.remove(from);
+        self.manual_queue.insert(at, uri);
+        for addition in &mut self.pending_queue_adds {
+            if addition.manual_index == from {
+                addition.manual_index = at;
+            } else if from < addition.manual_index && addition.manual_index <= at {
+                addition.manual_index -= 1;
+            } else if at <= addition.manual_index && addition.manual_index < from {
+                addition.manual_index += 1;
+            }
+        }
+        self.show_manual_queue_order(queued);
+        self.session_dirty = true;
+        self.resync_local_queue();
+        if remember {
+            self.offer_undo(Removed::Move {
+                after: self.queue_revision(),
+                from: at,
+                to: from,
+            });
+        }
+    }
+
     pub(super) fn remember_queue_rows(&mut self, mut rows: Vec<(usize, PlayableItem)>) {
+        // These are the original rows moved out of the queue. Dropping
+        // them would lose undo for large selections or rich metadata.
+        // Keep only this action until expiry and no copy of the remaining queue.
         rows.sort_by_key(|r| r.0);
         self.offer_undo(Removed::Queue {
-            after: self.manual_queue.clone(),
+            after: self.queue_revision(),
             rows,
         });
     }
@@ -114,6 +163,12 @@ impl App {
             Removed::Saved(_) => {
                 crate::i18n::gettext(self.locale, "Removed from Liked Songs").into_owned()
             }
+            Removed::Move { .. } => if de {
+                "Titel verschoben"
+            } else {
+                "Moved in queue"
+            }
+            .to_owned(),
             Removed::Queue { .. } => if de {
                 "Aus Warteschlange entfernt"
             } else {
@@ -151,8 +206,9 @@ impl App {
             self.last_removal = None;
             return;
         }
-        if let Removed::Queue { after, .. } = &step.removed
-            && (!self.queue_locally_reorderable() || self.manual_queue != *after)
+        if let Removed::Queue { after, .. } | Removed::Move { after, .. } = &step.removed
+            && (!self.queue_locally_reorderable()
+                || (step.requested && self.queue_revision() != *after))
         {
             self.last_removal = None;
             return;
@@ -203,6 +259,9 @@ impl App {
                         groups,
                     });
                 }
+            }
+            Removed::Move { from, to, .. } => {
+                self.move_manual(from, to, self.queued_rows_len(), false)
             }
             Removed::Queue { rows, .. } => {
                 for (at, item) in rows {

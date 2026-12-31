@@ -3,12 +3,15 @@
 use crate::api::models::Track;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+mod personal;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Studio {
     pub days: BTreeMap<String, Day>,
     pub songs: BTreeMap<String, Song>,
+    #[serde(skip_serializing_if = "std::collections::VecDeque::is_empty")]
+    pub(crate) listening: std::collections::VecDeque<personal::Visit>,
     #[serde(skip_serializing_if = "std::collections::VecDeque::is_empty")]
     pub timeline: std::collections::VecDeque<(String, String, bool)>,
     pub mixes: Vec<Set>,
@@ -28,6 +31,8 @@ pub struct Studio {
     pub companion: Vec<Companion>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) lyric_offsets: Vec<(String, i16)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) output_offsets: Vec<(String, i16)>,
 }
 
 /// Optional local timed text. Never sent to a lyrics provider.
@@ -142,7 +147,16 @@ impl Rule {
     }
 }
 pub fn identity(t: &Track) -> (String, String) {
-    let title = t.name.to_lowercase();
+    (
+        recording(&t.name),
+        t.artists
+            .first()
+            .map_or_else(String::new, |a| a.name.trim().to_lowercase()),
+    )
+}
+
+fn recording(raw: &str) -> String {
+    let title = raw.to_lowercase();
     let mut name = title.trim();
     for suffix in [
         " - remaster",
@@ -156,12 +170,7 @@ pub fn identity(t: &Track) -> (String, String) {
             name = head;
         }
     }
-    (
-        name.trim().to_owned(),
-        t.artists
-            .first()
-            .map_or_else(String::new, |a| a.name.trim().to_lowercase()),
-    )
+    name.trim().to_owned()
 }
 
 /// Match explicitly labelled editions only. A shared title by unrelated
@@ -246,6 +255,24 @@ pub(crate) fn version_rows<'a>(rows: impl Iterator<Item = (usize, &'a Track)>) -
 
 pub const DEFAULT_SHELVES: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 impl Studio {
+    pub fn output_offset(&self, id: &str) -> i16 {
+        self.output_offsets
+            .iter()
+            .rev()
+            .find(|(k, _)| k == id)
+            .map_or(0, |(_, n)| (*n).clamp(-5000, 5000))
+    }
+    pub fn set_output_offset(&mut self, id: String, ms: i16) {
+        if id.is_empty() {
+            return;
+        }
+        self.output_offsets.retain(|(key, _)| key != &id);
+        if ms != 0 {
+            self.output_offsets.push((id, ms.clamp(-5000, 5000)));
+            self.output_offsets
+                .drain(..self.output_offsets.len().saturating_sub(32));
+        }
+    }
     pub fn lyric_offset(&self, uri: &str) -> i16 {
         self.lyric_offsets
             .iter()
@@ -323,6 +350,7 @@ impl Studio {
         // The common 600 ms tick only advances two existing counters.
         // Look up by reference, and keep the original per-day boundary.
         let day = date.date().to_string();
+        self.visit(&n.uri, &day, elapsed, played, skip);
         if !played
             && !skip
             && let Some(item) = self.songs.get_mut(n.uri.as_str())
@@ -537,5 +565,12 @@ mod timing_tests {
         s.set_lyric_offset("a", 0);
         assert_eq!(s.lyric_offset("a"), 0);
         assert_eq!(s.lyric_offset("256"), -100);
+        s.set_output_offset("audio/a".into(), 200);
+        assert_eq!(s.output_offset("audio/a"), 200);
+        assert_eq!(s.output_offset("connect/a"), 0);
+        let mut saved: Studio = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        saved.set_output_offset("audio/a".into(), 0);
+        assert_eq!(saved.output_offset("audio/a"), 0);
+        assert_eq!(saved.lyric_offset("256"), -100);
     }
 }

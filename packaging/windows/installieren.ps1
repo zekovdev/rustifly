@@ -34,6 +34,22 @@ if ($PSBoundParameters.Count -gt 0) {
     return
 }
 
+function Test-RustiflyPayload([IO.Stream]$stream, [long]$available, [string]$architecture) {
+    $reader=[IO.BinaryReader]::new($stream,[Text.Encoding]::ASCII,$true)
+    try {
+        if ($stream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5A4D) { throw 'EXE unvollstaendig' }
+        $stream.Position=60
+        $pos=$reader.ReadUInt32()
+        if ($pos -lt 64 -or $pos -gt $stream.Length - 24) { throw 'PE-Kopf unvollstaendig' }
+        $stream.Position=$pos
+        if ($reader.ReadUInt32() -ne 0x4550) { throw 'PE-Kopf ungueltig' }
+        $machine=$reader.ReadUInt16()
+        if (!(($machine -eq 34404 -and $architecture -in @('AMD64','ARM64')) -or
+              ($machine -eq 43620 -and $architecture -eq 'ARM64'))) { throw 'Das Paket passt nicht zu diesem Prozessor.' }
+        if ($available -lt ($stream.Length + 4MB)) { throw 'Zu wenig freier Speicherplatz.' }
+    } finally { $reader.Dispose() }
+}
+
 New-Item -ItemType Directory -Force $target | Out-Null
 $id = [Guid]::NewGuid().ToString('N')
 $stage = Join-Path $target "update-$id.exe"
@@ -48,8 +64,18 @@ if ($running) {
 }
 $replaced = $false
 try {
-    Copy-Item -LiteralPath $source -Destination $stage
-    $expected = (Get-FileHash -LiteralPath $source).Hash
+    $architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($target))
+    $stream=[IO.File]::OpenRead($source)
+    try {
+        Test-RustiflyPayload $stream $drive.AvailableFreeSpace $architecture
+        $expected = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+        $digest = "$source.sha256"
+        if ((Test-Path -LiteralPath $digest) -and ((Get-Content -LiteralPath $digest -Raw).Trim() -ne $expected)) {
+            throw 'Die Pruefsumme der EXE stimmt nicht mit dem Paket ueberein.'
+        }
+        Copy-Item -LiteralPath $source -Destination $stage
+    } finally { $stream.Dispose() }
     if ((Get-FileHash -LiteralPath $stage).Hash -ne $expected) { throw 'Dateipruefung fehlgeschlagen' }
     if ($hadVersion) {
         [System.IO.File]::Replace($stage, $exe, $previous)
@@ -67,7 +93,7 @@ try {
     } elseif ($replaced -and !$hadVersion) {
         Remove-Item -LiteralPath $exe -Force
     }
-    throw
+    throw "Installation fehlgeschlagen. $($_.Exception.Message) Lade das Paket erneut und starte es zur Reparatur. Deine Profildaten bleiben erhalten."
 } finally {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Force }
 }
@@ -122,7 +148,7 @@ if (-not (Get-ChildItem $target -Force)) { Remove-Item $target }
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustifly'
 New-Item $key -Force | Out-Null
 $values = @{
-    DisplayName = 'Rustifly'; DisplayVersion = '2.0.0'; Publisher = 'zekovdev'
+    DisplayName = 'Rustifly'; DisplayVersion = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion; Publisher = 'zekovdev'
     DisplayIcon = $exe; InstallLocation = $target
     UninstallString = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$uninstall`""
 }

@@ -483,7 +483,8 @@ fn now_playing_block(
         // It takes the pointer as the other lines do, so the visualizer
         // behind it is not hovered and keeps its own tooltip away (#1512).
         let response = theme::text(&mut text_ui, label, format_font, colour)
-            .interact(drag_sense)
+            .interact(egui::Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_ui(|ui| {
                 if let Some(stream) = app.soloist_stream(&now.uri) {
                     let level = match app.settings.soloist_quality {
@@ -507,6 +508,16 @@ fn now_playing_block(
                         app.settings.soloist_normalize,
                     ));
                 }
+            });
+        egui::Popup::from_toggle_button_response(&response)
+            .frame(theme::popover_frame(
+                palette.overlay,
+                palette.outline,
+                palette.text,
+            ))
+            .show(|ui| {
+                ui.set_width(300.);
+                super::studio::inspector::show(app, ui);
             });
         responses.push(response);
     }

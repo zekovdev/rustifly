@@ -759,6 +759,7 @@ pub fn remember_table_items(
     app.table_rows.insert(
         page.clone(),
         TableRowsCache {
+            metadata_bytes: TableRowsCache::metadata_size(&items),
             generation,
             items_revision,
             user_names_revision,
@@ -3150,6 +3151,7 @@ pub(crate) fn playlist_cached_table_items(
             && let Some(rows) = Arc::get_mut(&mut cache.items)
             && let Some(old_positions) = Arc::get_mut(positions)
         {
+            cache.metadata_bytes += TableRowsCache::metadata_size(&new_rows);
             rows.extend(new_rows);
             old_positions.extend(new_positions);
             cache.items_revision = revision;
@@ -4068,6 +4070,7 @@ fn extend_liked_rows(app: &mut App, revision: u64, names: u64) -> Option<LikedRo
     Arc::make_mut(positions).splice(held..held, held..from_top);
     let positions = Arc::clone(positions);
     cached.playlist_duration_ms += total_duration(&rows);
+    cached.metadata_bytes += TableRowsCache::metadata_size(&rows);
     Arc::make_mut(&mut cached.items).splice(held..held, rows);
     cached.playlist_raw_count = from_top;
     cached.generation = revision;

@@ -88,7 +88,7 @@
     <Property Id="ARPHELPLINK" Value="https://github.com/zekovdev/rustifly/issues" />
     <Property Id="ARPURLUPDATEINFO" Value="https://github.com/zekovdev/rustifly/releases/latest" />
     <Property Id="ARPNOMODIFY" Value="1" />
-    <Property Id="ARPNOREPAIR" Value="1" />
+    <!-- Leave Repair available. User profiles live outside INSTALLFOLDER. -->
     <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" Sequence="execute" />
 
     <!--
@@ -312,7 +312,11 @@
     <CustomAction Id="RemoveUpdateLeftovers" BinaryRef="CustomActions" DllEntry="RemoveUpdateLeftovers"
       Execute="deferred" Impersonate="yes" Return="ignore" />
 
+    <CustomAction Id="RustiflyNeedsSpace"
+      Error="Windows needs more space to install [ProductName] and keep a rollback copy. Free some space, then reopen this installer. Choose Repair to restore an existing installation. Your profile stays in place." />
     <InstallExecuteSequence>
+      <Custom Action="RustiflyNeedsSpace" After="CostFinalize"
+        Condition='OutOfDiskSpace AND NOT (REMOVE = "ALL")' />
       <!-- The package being replaced in an update has nothing to check. -->
       <Custom Action="CheckRunningCopy" Before="InstallValidate" Condition="NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="RemoveUpdateLeftovers" Before="RemoveFiles"

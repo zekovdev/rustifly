@@ -71,6 +71,7 @@ pub struct Request {
     /// Songs that would be nothing new.
     known: HashSet<String>,
     known_titles: HashSet<(String, String)>,
+    session_titles: HashSet<(String, String)>,
     /// Artists the listener plays already, by name.
     artists: HashSet<String>,
     explicit: bool,
@@ -396,9 +397,15 @@ pub fn request(app: &App) -> Request {
         familiar,
         known,
         known_titles: played().chain(last.iter()).map(Mix::title).collect(),
+        session_titles: app.dj_recordings.iter().cloned().collect(),
         artists,
         explicit: app.settings.allow_explicit,
     }
+}
+
+pub(crate) fn remember_recordings(seen: &mut Vec<(String, String)>, songs: &[Track]) {
+    seen.extend(songs.iter().map(Mix::title));
+    seen.drain(..seen.len().saturating_sub(REMEMBERED));
 }
 
 /// Keeps `songs` out of the sets to come.
@@ -549,6 +556,7 @@ impl Request {
 
     fn playable(&self, track: &Track) -> bool {
         available(track, self.explicit, &self.profile.skipped)
+            && (self.session_titles.is_empty() || !self.session_titles.contains(&Mix::title(track)))
             && (self.direction != Direction::Switch || !self.related(track))
     }
 
@@ -829,6 +837,38 @@ mod tests {
             explicit: true,
             ..Request::default()
         }
+    }
+
+    #[test]
+    fn session_exclusions_survive_editions_and_new_station_ids() {
+        let mut totals = [0usize; 3];
+        for seed in 0..100 {
+            let mut r = request();
+            let first = station(&format!("near{seed}"));
+            let mut version = first[0].clone();
+            version.name.push_str(" - Remaster");
+            version.uri.push_str("-version");
+            r.session_titles.insert(Mix::title(&first[0]));
+            let set = weave(
+                vec![vec![version], first, station(&format!("away{seed}"))],
+                &r,
+            );
+            assert!(!set.is_empty());
+            assert!(
+                set.iter()
+                    .all(|t| !r.session_titles.contains(&Mix::title(t)))
+            );
+            let unique: HashSet<_> = set.iter().map(Mix::title).collect();
+            assert_eq!(unique.len(), set.len());
+            totals[0] += set.len();
+            totals[1] += set.iter().filter(|t| !r.known.contains(&t.uri)).count();
+            totals[2] += set
+                .iter()
+                .map(|t| &t.artists[0].name)
+                .collect::<HashSet<_>>()
+                .len();
+        }
+        println!("100 sets: tracks, unfamiliar, artist slots {totals:?}");
     }
 
     #[test]

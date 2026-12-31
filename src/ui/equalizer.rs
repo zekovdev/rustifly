@@ -79,6 +79,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     presets(app, ui);
+    compare(app, ui);
     ui.add_space(14.0);
     graph(app, ui);
     ui.add_space(20.0);
@@ -164,6 +165,90 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         },
     );
+}
+
+fn compare(app: &mut App, ui: &mut egui::Ui) {
+    let Some(device) = app.audio_profile_id() else {
+        return;
+    };
+    let current = app.output_eq();
+    if !current.on || matches!(current.engine.mode, crate::eq::engine::Mode::Pure) {
+        return;
+    }
+    let id = ui.scope_id().with(("curve-a", app.user_id(), &device));
+    let de = app.locale == crate::i18n::Locale::German;
+    ui.horizontal_wrapped(|ui| {
+        if theme::tab_button(
+            ui,
+            None,
+            if de { "Als A merken" } else { "Capture A" },
+            false,
+        )
+        .clicked()
+        {
+            app.end_comparison();
+            ui.data_mut(|d| d.insert_temp(id, current));
+        }
+        let Some(a) = ui.data(|d| d.get_temp::<crate::eq::EqSettings>(id)) else {
+            return;
+        };
+        let rate = app
+            .tap
+            .diagnostics
+            .rate
+            .load(std::sync::atomic::Ordering::Relaxed) as u32;
+        let rate = if rate == 0 { 44100 } else { rate };
+        let cache = id.with("match");
+        type Pair = (
+            crate::eq::EqSettings,
+            crate::eq::EqSettings,
+            u32,
+            Option<[crate::eq::EqSettings; 2]>,
+        );
+        let pair = if let Some((old, b, r, pair)) = ui.data(|d| d.get_temp::<Pair>(cache))
+            && old == a
+            && b == current
+            && rate == r
+        {
+            pair
+        } else {
+            let p = crate::eq::EqSettings::compare([a, current], rate);
+            ui.data_mut(|d| d.insert_temp(cache, (a, current, rate, p)));
+            p
+        };
+        let Some(pair) = pair else {
+            ui.label(if de {
+                "Für den Vergleich fehlt Pegelreserve"
+            } else {
+                "Not enough headroom to compare"
+            });
+            return;
+        };
+        for (name, p) in ["A", "B"].into_iter().zip(pair) {
+            let text = format!("{name} · {:+.1} dB", p.preamp_db);
+            if theme::tab_button(ui, None, &text, false)
+                .on_hover_text(if de {
+                    "20 s · Pegel anhand der Filter geschätzt"
+                } else {
+                    "20 s · Level estimated from filter response"
+                })
+                .clicked()
+            {
+                app.comparing = Some((
+                    device.clone(),
+                    std::time::Instant::now() + std::time::Duration::from_secs(20),
+                    current,
+                ));
+                app.eq.publish(p);
+                ui.ctx().request_repaint();
+            }
+        }
+        if app.comparing.is_some()
+            && theme::tab_button(ui, None, if de { "Beenden" } else { "Stop" }, true).clicked()
+        {
+            app.end_comparison();
+        }
+    });
 }
 
 fn presets(app: &mut App, ui: &mut egui::Ui) {

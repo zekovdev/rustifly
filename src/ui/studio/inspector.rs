@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::atomic::Ordering::Relaxed;
 
-pub(super) fn show(app: &App, ui: &mut Ui) {
+pub(in crate::ui) fn show(app: &App, ui: &mut Ui) {
     let p = app.palette;
     let t = label(app.locale == Locale::German);
     let diagnostics = &app.tap.diagnostics;
@@ -52,6 +52,40 @@ pub(super) fn show(app: &App, ui: &mut Ui) {
                 let mode = app.settings.audio_engine.mode;
                 let profile = t("Klangprofil", "Sound profile");
                 ui.label(format!("{profile}  ·  {mode:?}"));
+                let eq = app.output_eq();
+                let state = if app.comparing.is_some() {
+                    "A/B"
+                } else if eq.on && mode != crate::eq::engine::Mode::Pure {
+                    t("An", "On")
+                } else {
+                    t("Aus", "Off")
+                };
+                ui.label(format!("EQ  ·  {state}"));
+                let id = app.audio_profile_id();
+                let name = id
+                    .as_deref()
+                    .and_then(|id| {
+                        app.output_devices
+                            .get()?
+                            .iter()
+                            .find(|d| d.id.as_str() == id)
+                    })
+                    .map(|d| d.name.as_str());
+                ui.label(format!(
+                    "{}  ·  {}",
+                    t("Ausgabe", "Output"),
+                    name.unwrap_or_else(|| t("Unbekannt", "Unknown"))
+                ));
+                if rate > 0 {
+                    ui.label(format!(
+                        "{}  ·  {rate} Hz",
+                        t("Letzter DSP-Block", "Last DSP block")
+                    ));
+                }
+                ui.label(t(
+                    "Resampling · Nicht gemeldet",
+                    "Resampling · Not reported",
+                ));
             }
         });
     if theme::soft_button(

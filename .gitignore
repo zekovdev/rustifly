@@ -13,6 +13,7 @@ docs/.bundle/
 /.cache/
 
 /dist/
+/tools/perf/*.profdata
 
 # Keep local credentials and signing material out of contribution forks.
 .env

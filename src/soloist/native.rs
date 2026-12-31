@@ -122,19 +122,26 @@ impl Audio {
                 0.0
             };
             if !self.observing && self.resampler.is_none() {
-                self.resampler = crate::resample::Resampler::new(rate, 44_100, 2);
+                // The spectrum only needs the mono mix, so one channel is
+                // resampled instead of two.
+                self.resampler = crate::resample::Resampler::new(rate, 44_100, 1);
                 if let Some(resampler) = &mut self.resampler {
-                    resampler.reserve(output.len().max(4096));
+                    resampler.reserve((output.len() / 2).max(2048));
                 }
             }
             self.observing = true;
             if let Some(resampler) = &mut self.resampler {
                 self.narrow.clear();
-                self.narrow.extend(output.iter().map(|&v| v as f32));
+                self.narrow
+                    .extend(output.as_chunks::<2>().0.iter().map(|frame| {
+                        // The same mono value the stereo path would mix down.
+                        let left = frame[0] as f32;
+                        let right = frame[1] as f32;
+                        ((f64::from(left) + f64::from(right)) as f32) / 2.0
+                    }));
                 self.converted.clear();
                 resampler.process_into(&self.narrow, &mut self.converted);
-                // Widen while folding to mono, without a second stereo buffer.
-                self.tap.try_push(&self.converted, tap_gain);
+                self.tap.try_push_mono(&self.converted, tap_gain);
             } else {
                 self.tap.try_push(output, tap_gain);
             }

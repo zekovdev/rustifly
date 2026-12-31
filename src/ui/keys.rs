@@ -16,6 +16,122 @@ pub(super) const SIDEBAR_SHORTCUT: &str = platform_shortcut("Ctrl+B", "Cmd+B");
 pub(super) const QUIT_SHORTCUT: &str = platform_shortcut("Ctrl+Q", "Cmd+Q");
 pub(super) const PALETTE_SHORTCUT: &str = platform_shortcut("Ctrl+K", "Cmd+K");
 
+const EXTRA_KEYS: [Key; 7] = [
+    Key::F2,
+    Key::F3,
+    Key::F4,
+    Key::F5,
+    Key::F6,
+    Key::F7,
+    Key::F8,
+];
+pub(super) const NAMES: [&str; 7] = [
+    "Home",
+    "Liked Songs",
+    "Settings",
+    "Search",
+    "Queue",
+    "Lyrics",
+    "Toggle sidebar",
+];
+pub(super) fn chord(slot: usize) -> &'static str {
+    match slot {
+        0 => platform_shortcut("Ctrl+H", "Cmd+Shift+H"),
+        1 => platform_shortcut("Ctrl+L", "Cmd+L"),
+        2 => platform_shortcut("Ctrl+,", "Cmd+,"),
+        3 => platform_shortcut("Ctrl+F", "Cmd+F"),
+        4 => platform_shortcut("Ctrl+Shift+Q", "Cmd+U"),
+        6 => SIDEBAR_SHORTCUT,
+        _ => "",
+    }
+}
+pub(super) fn command(slot: usize) -> Action {
+    match slot {
+        0 => Action::Open(Page::Home),
+        1 => Action::Open(Page::LikedSongs),
+        2 => Action::Open(Page::Settings),
+        3 => Action::FocusSearch,
+        4 => Action::ToggleQueuePanel,
+        5 => Action::ToggleLyricsPanel,
+        6 => Action::ToggleSidebar,
+        _ => unreachable!(),
+    }
+}
+pub(super) fn binding_matches(keys: &[u8; 7], slot: usize, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let needle = needle.replace(' ', "");
+    !needle.is_empty()
+        && (chord(slot).eq_ignore_ascii_case(&needle)
+            || ((2..=8).contains(&keys[slot])
+                && format!("F{}", keys[slot]).eq_ignore_ascii_case(&needle)))
+}
+fn can_bind(keys: &[u8; 7], slot: usize, key: u8) -> bool {
+    slot < keys.len()
+        && (key == 0
+            || ((2..=8).contains(&key)
+                && !keys.iter().enumerate().any(|(i, k)| i != slot && *k == key)))
+}
+pub(super) fn bindings(app: &mut App, ui: &mut egui::Ui) {
+    let de = app.locale == Locale::German;
+    for (slot, name) in NAMES.iter().enumerate() {
+        ui.push_id(slot, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let keys = &mut app.settings.command_keys;
+                let label = gettext(app.locale, name);
+                ui.label(format!("{label}  {}", chord(slot)));
+                for key in 2..=8 {
+                    let ok = can_bind(keys, slot, key);
+                    if ui
+                        .add_enabled_ui(ok, |ui| {
+                            crate::theme::tab_button(
+                                ui,
+                                None,
+                                &format!("F{key}"),
+                                keys[slot] == key,
+                            )
+                        })
+                        .inner
+                        .on_disabled_hover_text(if de {
+                            "Bereits vergeben"
+                        } else {
+                            "Already assigned"
+                        })
+                        .clicked()
+                    {
+                        keys[slot] = key;
+                        app.mark_settings_dirty();
+                        return;
+                    }
+                }
+                if keys[slot] != 0
+                    && crate::theme::tab_button(
+                        ui,
+                        None,
+                        if de { "Zurücksetzen" } else { "Reset" },
+                        false,
+                    )
+                    .clicked()
+                {
+                    keys[slot] = 0;
+                    app.mark_settings_dirty();
+                }
+            });
+        });
+    }
+}
+#[test]
+fn function_aliases_keep_shortcuts_unique_and_reset_independently() {
+    let keys = [2, 3, 4, 0, 0, 0, 0];
+    assert!(binding_matches(&keys, 2, "f4"));
+    assert!(binding_matches(&keys, 6, SIDEBAR_SHORTCUT));
+    assert!(!can_bind(&keys, 4, 4));
+    assert!(!can_bind(&keys, 4, 11));
+    assert!(can_bind(&keys, 4, 0));
+    assert!(can_bind(&keys, 4, 5));
+}
+
 pub fn handle(app: &mut App, ctx: &egui::Context) {
     if app.soloist_view() != crate::app::SoloistView::App {
         // Setup owns navigation, but the window must still close and quit.
@@ -35,6 +151,31 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     // control playback; a text field uses those keys for typing and moving
     // its caret.
     let editing_text = ctx.text_edit_focused();
+    if !editing_text
+        && app.dialog.is_none()
+        && !app.show_update
+        && !egui::Popup::is_any_open(ctx)
+        && app.settings.command_keys.iter().any(|k| *k != 0)
+        && let Some(slot) = ctx.input_mut(|input| {
+            if !input.modifiers.is_none() {
+                return None;
+            }
+            app.settings
+                .command_keys
+                .iter()
+                .enumerate()
+                .find_map(|(i, n)| {
+                    let key = *EXTRA_KEYS.get(usize::from(n.checked_sub(2)?))?;
+                    (can_bind(&app.settings.command_keys, i, *n)
+                        && input.num_presses(key) == 1
+                        && input.consume_key(Modifiers::NONE, key))
+                    .then_some(i)
+                })
+        })
+    {
+        app.actions.push(command(slot));
+        return;
+    }
     if !editing_text
         && app.dialog.is_none()
         && (app.lyrics_fullscreen.is_some() || app.show_lyrics_panel)

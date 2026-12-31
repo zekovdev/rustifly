@@ -58,19 +58,17 @@ impl Key {
         if width == 0 || height == 0 || width.max(height) > self.side {
             return None;
         }
-        let mut rgba = vec![0; width * height * 4];
-        file.read_exact(&mut rgba).ok()?;
+        // The on-disk pixel format is already premultiplied RGBA.
+        let mut image = ColorImage::filled([width, height], egui::Color32::TRANSPARENT);
+        file.read_exact(image.as_raw_mut()).ok()?;
         let checksum = Sha256::new()
             .chain_update(&header[..36])
-            .chain_update(&rgba)
+            .chain_update(image.as_raw())
             .finalize();
         if checksum[..] != header[36..] || file.read(&mut [0]).ok()? != 0 {
             return None;
         }
-        Some(Arc::new(ColorImage::from_rgba_premultiplied(
-            [width, height],
-            &rgba,
-        )))
+        Some(Arc::new(image))
     }
 
     fn encode(&self, image: &ColorImage) -> Vec<u8> {
@@ -80,9 +78,7 @@ impl Key {
             bytes.extend((n as u16).to_le_bytes());
         }
         bytes.resize(HEADER, 0);
-        for pixel in image.pixels() {
-            bytes.extend(pixel.to_array());
-        }
+        bytes.extend_from_slice(image.as_raw());
         let checksum = Sha256::new()
             .chain_update(&bytes[..36])
             .chain_update(&bytes[HEADER..])
@@ -166,14 +162,55 @@ mod tests {
 
     const URL: &str = "https://example.test/cover";
 
-    fn temporary() -> Cache {
+    struct TestCache(Cache);
+    impl std::ops::Deref for TestCache {
+        type Target = Cache;
+        fn deref(&self) -> &Cache {
+            &self.0
+        }
+    }
+    impl Drop for TestCache {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0.dir);
+        }
+    }
+
+    fn temporary() -> TestCache {
         let path = std::env::temp_dir().join(format!(
             "rustifly-pixels-{}-{}",
             std::process::id(),
             rand::random::<u64>()
         ));
         fs::create_dir(&path).unwrap();
-        Cache::new(path)
+        TestCache(Cache::new(path))
+    }
+
+    #[test]
+    fn raster_io_probe() {
+        let cache = temporary();
+        let key = Batch::new(Some(&cache))
+            .key(URL, b"source", SIDE as u32)
+            .unwrap();
+        let source = super::super::scaled(&artwork(), SIDE as u32);
+        let encoded = key.encode(&source);
+        fs::write(&key.path, &encoded).unwrap();
+        assert_eq!(key.read().unwrap().pixels(), source.pixels());
+        for _ in 0..3 {
+            let begin = std::time::Instant::now();
+            for _ in 0..50 {
+                std::hint::black_box(key.read().unwrap());
+            }
+            let read = begin.elapsed();
+            let begin = std::time::Instant::now();
+            for _ in 0..50 {
+                std::hint::black_box(key.encode(&source));
+            }
+            eprintln!(
+                "raster probe 50 covers · read {} us · encode {} us",
+                read.as_micros(),
+                begin.elapsed().as_micros()
+            );
+        }
     }
 
     fn artwork() -> image::DynamicImage {
@@ -203,7 +240,7 @@ mod tests {
             }
             fs::remove_file(key.path).unwrap();
         }
-        fs::remove_dir(cache.dir).unwrap();
+        assert!(fs::read_dir(&cache.dir).unwrap().next().is_none());
     }
 
     #[test]
@@ -225,7 +262,7 @@ mod tests {
         fs::write(&key.path, [encoded.as_slice(), &[1]].concat()).unwrap();
         assert!(key.read().is_none());
         fs::remove_file(key.path).unwrap();
-        fs::remove_dir(cache.dir).unwrap();
+        assert!(fs::read_dir(&cache.dir).unwrap().next().is_none());
     }
 
     #[test]
@@ -243,6 +280,6 @@ mod tests {
         assert!(batch.held <= BATCH_BYTES);
         drop(cache.begin_clear());
         batch.finish();
-        fs::remove_dir(cache.dir).unwrap();
+        assert!(fs::read_dir(&cache.dir).unwrap().next().is_none());
     }
 }

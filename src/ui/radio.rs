@@ -183,6 +183,38 @@ pub fn radio(app: &mut App, ui: &mut egui::Ui, seed: &str) {
     );
     if dj {
         use crate::mix::Direction;
+        if !refreshing && !uris.is_empty() {
+            let new = uris
+                .iter()
+                .filter(|uri| !app.studio.songs.contains_key(uri.as_str()))
+                .count();
+            let discovery = app.dj_profile.discovery;
+            let de = locale == crate::i18n::Locale::German;
+            let mut reason = if de {
+                format!(
+                    "{new} von {} ohne lokalen Verlauf · Entdeckungen {discovery} %",
+                    uris.len()
+                )
+            } else {
+                format!(
+                    "{new} of {} outside local history · Discovery {discovery}%",
+                    uris.len()
+                )
+            };
+            if uris.len() < 60 {
+                reason.push_str(if de {
+                    " · Begrenzte Auswahl"
+                } else {
+                    " · Limited selection"
+                });
+            }
+            crate::theme::text(
+                ui,
+                reason,
+                crate::theme::regular(13.0),
+                app.palette.secondary,
+            );
+        }
         ui.add_enabled_ui(!refreshing && !app.dj_mixing(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);

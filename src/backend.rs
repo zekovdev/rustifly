@@ -961,6 +961,7 @@ pub enum Command {
         manual: bool,
         source: crate::updates::Source,
     },
+    PreparePrevious(String),
     DownloadUpdate {
         release: crate::updates::Release,
         source: crate::updates::Source,
@@ -1212,6 +1213,7 @@ pub enum Event {
         manual: bool,
         result: Result<Option<crate::updates::Release>, String>,
     },
+    PreviousPrepared(Result<Option<Box<crate::updates::Prepared>>, ()>),
     /// Track lyrics, or `None` when unavailable.
     Lyrics {
         uri: String,
@@ -1573,6 +1575,7 @@ impl Backend {
                 | Command::OpenFolder(_)
                 | Command::Shutdown
                 | Command::CheckForUpdates { .. }
+                | Command::PreparePrevious(_)
                 | Command::DownloadUpdate { .. }
                 | Command::InstallUpdate { .. }
         )
@@ -3080,6 +3083,20 @@ impl Worker {
                 Command::ActivateReceiver(receiver) => self.activate_receiver(*receiver),
                 Command::CheckForUpdates { manual, source } => {
                     self.check_for_updates(manual, source)
+                }
+                Command::PreparePrevious(version) => {
+                    let proxy = self.engine_config.proxy.clone();
+                    let events = self.events.clone();
+                    let waker = self.waker.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let outcome = crate::updates::updater(&proxy)
+                            .and_then(|updater| {
+                                crate::updates::prepare_previous(&updater, &version)
+                            })
+                            .map_err(|_| ());
+                        let _ = events.send(Event::PreviousPrepared(outcome));
+                        waker.wake();
+                    });
                 }
                 Command::DownloadUpdate { release, source } => {
                     let proxy = self.engine_config.proxy.clone();
@@ -8667,12 +8684,18 @@ mod authorization_tests {
     #[test]
     fn a_sign_in_right_after_sign_out_keeps_its_caches() {
         let (runtime, mut worker, events) = worker("sign-out-then-sign-in");
+        struct TestRoot(std::path::PathBuf);
+        impl Drop for TestRoot {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
         worker
             .api
             .install(ApiSource::Shared, AccountId::new("alice"))
             .unwrap();
         let api = worker.api.clone();
-        let root = worker.dirs.cache.parent().unwrap().to_path_buf();
+        let _cleanup = TestRoot(worker.dirs.cache.parent().unwrap().to_path_buf());
         let theirs = [
             worker.dirs.library_cache_file("alice"),
             worker.dirs.home_cache_file("alice"),
@@ -8712,6 +8735,12 @@ mod authorization_tests {
                 Err(_) => break false,
             }
         };
+        if !signed_out {
+            drop(lock);
+            drop(commands);
+            thread.join().unwrap();
+            panic!("sign-out did not complete while the previous playlist write was blocked");
+        }
         api.install(ApiSource::Shared, AccountId::new("carol"))
             .unwrap();
         commands
@@ -8726,11 +8755,17 @@ mod authorization_tests {
             )))
             .unwrap();
         commands.send(Command::Shutdown).unwrap();
-        std::thread::sleep(Duration::from_millis(200));
+        // Check the ordering while the previous playlist page is still
+        // blocked. A fixed sleep could release the lock before either write.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !mine.iter().all(|file| file.exists()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let stored_before_unlock = mine.iter().all(|file| file.exists());
         drop(lock);
         thread.join().unwrap();
 
-        assert!(signed_out);
+        assert!(stored_before_unlock);
         for file in &theirs {
             assert!(!file.exists(), "{} was left behind", file.display());
         }
@@ -8741,7 +8776,6 @@ mod authorization_tests {
         for file in &mine {
             assert!(file.exists(), "{} was removed", file.display());
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

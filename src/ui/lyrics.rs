@@ -1415,9 +1415,38 @@ fn fullscreen_header(app: &mut App, ui: &mut egui::Ui) {
                 && let Some(now) = app.now_playing()
             {
                 let de = app.locale == crate::i18n::Locale::German;
-                let offset = app.studio.lyric_offset(&now.uri);
+                let output = companion::output_id(app);
+                let scope = ui.scope_id().with("lyrics-output");
+                let mut device =
+                    output.is_some() && ui.data(|d| d.get_temp::<bool>(scope).unwrap_or_default());
+                if output.is_some()
+                    && theme::overlay_tab(
+                        ui,
+                        match (device, de) {
+                            (true, true) => "Gerät",
+                            (true, false) => "Device",
+                            (false, true) => "Titel",
+                            (false, false) => "Track",
+                        },
+                        device,
+                    )
+                    .on_hover_text(if de {
+                        "Zwischen Gerät und Titel wechseln"
+                    } else {
+                        "Switch between device and track timing"
+                    })
+                    .clicked()
+                {
+                    device = !device;
+                    ui.data_mut(|d| d.insert_temp(scope, device));
+                }
+                let selected = output.filter(|_| device);
+                let offset = selected.as_deref().map_or_else(
+                    || app.studio.lyric_offset(&now.uri),
+                    |id| app.studio.output_offset(id),
+                );
                 let mut next = offset;
-                if theme::tab_button(ui, None, "+", false)
+                if theme::overlay_tab(ui, "+", false)
                     .on_hover_text(if de {
                         "Lyrics 50 ms früher"
                     } else {
@@ -1425,14 +1454,14 @@ fn fullscreen_header(app: &mut App, ui: &mut egui::Ui) {
                     })
                     .clicked()
                 {
-                    next += 50;
+                    next = next.saturating_add(50);
                 }
                 let label = if offset == 0 {
                     "0 ms".to_owned()
                 } else {
                     format!("{offset:+} ms")
                 };
-                if theme::tab_button(ui, None, &label, offset != 0)
+                if theme::overlay_tab(ui, &label, offset != 0)
                     .on_hover_text(if de {
                         "Timing zurücksetzen"
                     } else {
@@ -1442,7 +1471,7 @@ fn fullscreen_header(app: &mut App, ui: &mut egui::Ui) {
                 {
                     next = 0;
                 }
-                if theme::tab_button(ui, None, "−", false)
+                if theme::overlay_tab(ui, "−", false)
                     .on_hover_text(if de {
                         "Lyrics 50 ms später"
                     } else {
@@ -1450,10 +1479,14 @@ fn fullscreen_header(app: &mut App, ui: &mut egui::Ui) {
                     })
                     .clicked()
                 {
-                    next -= 50;
+                    next = next.saturating_sub(50);
                 }
                 if next != offset {
-                    app.studio.set_lyric_offset(&now.uri, next);
+                    if let Some(id) = selected {
+                        app.studio.set_output_offset(id, next);
+                    } else {
+                        app.studio.set_lyric_offset(&now.uri, next);
+                    }
                     app.session_dirty = true;
                     ui.ctx().request_repaint();
                 }

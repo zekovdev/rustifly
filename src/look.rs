@@ -276,7 +276,9 @@ impl ButtonStyle for FirmStyle {
 }
 
 /// One of a row of views: words alone until it is chosen.
-pub struct TabStyle;
+pub struct TabStyle {
+    on_dark: bool,
+}
 
 impl ButtonStyle for TabStyle {
     fn paint(&self, ui: &egui::Ui, button: &ButtonConfiguration<'_>) {
@@ -291,10 +293,15 @@ impl ButtonStyle for TabStyle {
         } else {
             theme.secondary.hover.gamma_multiply(hover * 0.8)
         };
-        let text = if state.selected {
-            theme.foreground
+        let ink = if self.on_dark {
+            Color32::WHITE
         } else {
-            theme.foreground.gamma_multiply(0.68 + 0.32 * hover)
+            theme.foreground
+        };
+        let text = if state.selected {
+            ink
+        } else {
+            ink.gamma_multiply(0.68 + 0.32 * hover)
         };
         paint_button(ui, button, fill, text, hover, down);
         focus_ring(ui, button);
@@ -414,4 +421,5 @@ fn focus_ring(ui: &egui::Ui, button: &ButtonConfiguration<'_>) {
 /// The styles, shared so a `Button::style` can borrow them for `'static`.
 pub static SOFT: SoftStyle = SoftStyle;
 pub static FIRM: FirmStyle = FirmStyle;
-pub static TAB: TabStyle = TabStyle;
+pub static TAB: TabStyle = TabStyle { on_dark: false };
+pub static OVERLAY_TAB: TabStyle = TabStyle { on_dark: true };

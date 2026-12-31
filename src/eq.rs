@@ -154,6 +154,47 @@ impl EqSettings {
         }
     }
 
+    /// Compare the EQ curves for a single output. Measure both with the
+    /// same weighted spectrum, then attenuate only. No live PCM is retained.
+    /// This is a filter estimate, not a LUFS measurement of the recording.
+    pub(crate) fn compare(mut pair: [Self; 2], rate: u32) -> Option<[Self; 2]> {
+        if rate < 8000
+            || pair
+                .iter()
+                .any(|p| !p.on || p.engine.mode == engine::Mode::Pure)
+        {
+            return None;
+        }
+        let mut target = f64::INFINITY;
+        let mut levels = [0.; 2];
+        for (i, p) in pair.iter().enumerate() {
+            let mut filters = Vec::with_capacity(engine::CAPACITY);
+            let gain = p.prepare(false, rate.into(), &mut filters);
+            let response = |hz: f64| gain + filters.iter().map(|f| f.gain_db_at(hz)).sum::<f64>();
+            let energy: f64 = active_bands(rate.into())
+                .iter()
+                .zip(LOUDNESS)
+                .map(|(&hz, w)| 10f64.powf((w + response(hz.into())) / 10.))
+                .sum();
+            let level = 10. * energy.log10();
+            levels[i] = level;
+            let ceiling = (0..=384)
+                .map(|n| 20. * 10f64.powf(f64::from(n) / 128.))
+                .filter(|&hz| hz < 0.49 * f64::from(rate))
+                .map(response)
+                .fold(0., f64::max);
+            target = target.min(level - ceiling);
+        }
+        for (p, level) in pair.iter_mut().zip(levels) {
+            let gain = p.preamp_db + (target - level) as f32;
+            if !gain.is_finite() || gain < -RANGE_DB {
+                return None;
+            }
+            p.preamp_db = gain;
+        }
+        Some(pair)
+    }
+
     /// The response at one frequency, in decibels, with the switch on.
     pub fn response_db(&self, hz: f32) -> f32 {
         self.curve().db_at(hz)
@@ -528,6 +569,142 @@ impl Biquad {
     // H(z) = 1 + delta * (1 - z^-2) / (1 + a1*z^-1 + a2*z^-2).
     // Only the correction recirculates. This avoids subtracting two
     // almost equal full-level signals for small EQ changes at low Hz.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "fma")]
+    unsafe fn run_fma(&mut self, frame: &mut [f64; 2]) {
+        use std::arch::x86_64::*;
+        unsafe {
+            let x = _mm_loadu_pd(frame.as_ptr());
+            let z1 = _mm_loadu_pd(self.z1.as_ptr());
+            let z2 = _mm_loadu_pd(self.z2.as_ptr());
+            let input = _mm_mul_pd(_mm_set1_pd(self.delta), x);
+            let change = _mm_add_pd(input, z1);
+            let next_z1 = _mm_fmadd_pd(_mm_set1_pd(-self.a1), change, z2);
+            let next_z2 = _mm_fmadd_pd(
+                _mm_set1_pd(-self.a2),
+                change,
+                _mm_xor_pd(input, _mm_set1_pd(-0.0)),
+            );
+            _mm_storeu_pd(self.z1.as_mut_ptr(), next_z1);
+            _mm_storeu_pd(self.z2.as_mut_ptr(), next_z2);
+            _mm_storeu_pd(frame.as_mut_ptr(), _mm_add_pd(x, change));
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    fn run(&mut self, frame: &mut [f64; 2]) {
+        if cfg!(target_feature = "fma") {
+            // SAFETY: only enabled for explicit FMA builds. Match the block path.
+            unsafe { self.run_fma(frame) }
+        } else {
+            self.run_sse(frame)
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn run_sse(&mut self, frame: &mut [f64; 2]) {
+        use std::arch::x86_64::*;
+        // One SSE2 lane per channel: the same operations in the same order as
+        // the scalar loop, multiply and add kept apart so every bit matches.
+        unsafe {
+            let x = _mm_loadu_pd(frame.as_ptr());
+            let z1 = _mm_loadu_pd(self.z1.as_ptr());
+            let z2 = _mm_loadu_pd(self.z2.as_ptr());
+            let input = _mm_mul_pd(_mm_set1_pd(self.delta), x);
+            let change = _mm_add_pd(input, z1);
+            let next_z1 = _mm_sub_pd(z2, _mm_mul_pd(_mm_set1_pd(self.a1), change));
+            let negative = _mm_xor_pd(input, _mm_set1_pd(-0.0));
+            let next_z2 = _mm_sub_pd(negative, _mm_mul_pd(_mm_set1_pd(self.a2), change));
+            _mm_storeu_pd(self.z1.as_mut_ptr(), next_z1);
+            _mm_storeu_pd(self.z2.as_mut_ptr(), next_z2);
+            _mm_storeu_pd(frame.as_mut_ptr(), _mm_add_pd(x, change));
+        }
+    }
+
+    /// `N` filters over the whole block with both channel states of each in
+    /// registers and the coefficients broadcast once: the same per-frame
+    /// arithmetic as `run`, without the state and coefficient reloads.
+    /// The same recurrence with the two state updates fused: their products
+    /// round once per multiply-add. The single-frame path uses the same operations.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "fma")]
+    unsafe fn run_group_fma<const N: usize>(f: &mut [Biquad; N], frames: &mut [[f64; 2]]) {
+        use std::arch::x86_64::*;
+        unsafe {
+            let sign = _mm_set1_pd(-0.0);
+            let mut z1: [__m128d; N] = std::array::from_fn(|k| _mm_loadu_pd(f[k].z1.as_ptr()));
+            let mut z2: [__m128d; N] = std::array::from_fn(|k| _mm_loadu_pd(f[k].z2.as_ptr()));
+            for frame in frames.iter_mut() {
+                let mut x = _mm_loadu_pd(frame.as_ptr());
+                for k in 0..N {
+                    let delta = _mm_set1_pd(f[k].delta);
+                    let input = _mm_mul_pd(delta, x);
+                    let change = _mm_add_pd(input, z1[k]);
+                    let next_z1 = _mm_fmadd_pd(_mm_set1_pd(-f[k].a1), change, z2[k]);
+                    let next_z2 =
+                        _mm_fmadd_pd(_mm_set1_pd(-f[k].a2), change, _mm_xor_pd(input, sign));
+                    z1[k] = next_z1;
+                    z2[k] = next_z2;
+                    x = _mm_add_pd(x, change);
+                }
+                _mm_storeu_pd(frame.as_mut_ptr(), x);
+            }
+            for k in 0..N {
+                _mm_storeu_pd(f[k].z1.as_mut_ptr(), z1[k]);
+                _mm_storeu_pd(f[k].z2.as_mut_ptr(), z2[k]);
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    fn run_group<const N: usize>(f: &mut [Biquad; N], frames: &mut [[f64; 2]]) {
+        if cfg!(target_feature = "fma") {
+            // SAFETY: the target requires FMA. Portable builds keep SSE2 rounding.
+            unsafe { Self::run_group_fma(f, frames) }
+        } else {
+            Self::run_group_sse(f, frames)
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn run_group_sse<const N: usize>(f: &mut [Biquad; N], frames: &mut [[f64; 2]]) {
+        use std::arch::x86_64::*;
+        unsafe {
+            let sign = _mm_set1_pd(-0.0);
+            let c: [[__m128d; 3]; N] = std::array::from_fn(|k| {
+                [
+                    _mm_set1_pd(f[k].delta),
+                    _mm_set1_pd(f[k].a1),
+                    _mm_set1_pd(f[k].a2),
+                ]
+            });
+            let mut z1: [__m128d; N] = std::array::from_fn(|k| _mm_loadu_pd(f[k].z1.as_ptr()));
+            let mut z2: [__m128d; N] = std::array::from_fn(|k| _mm_loadu_pd(f[k].z2.as_ptr()));
+            for frame in frames.iter_mut() {
+                let mut x = _mm_loadu_pd(frame.as_ptr());
+                for k in 0..N {
+                    let input = _mm_mul_pd(c[k][0], x);
+                    let change = _mm_add_pd(input, z1[k]);
+                    let next_z1 = _mm_sub_pd(z2[k], _mm_mul_pd(c[k][1], change));
+                    let next_z2 = _mm_sub_pd(_mm_xor_pd(input, sign), _mm_mul_pd(c[k][2], change));
+                    z1[k] = next_z1;
+                    z2[k] = next_z2;
+                    x = _mm_add_pd(x, change);
+                }
+                _mm_storeu_pd(frame.as_mut_ptr(), x);
+            }
+            for k in 0..N {
+                _mm_storeu_pd(f[k].z1.as_mut_ptr(), z1[k]);
+                _mm_storeu_pd(f[k].z2.as_mut_ptr(), z2[k]);
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
     #[inline]
     fn run(&mut self, frame: &mut [f64; 2]) {
         for (i, sample) in frame.iter_mut().enumerate() {
@@ -542,6 +719,8 @@ impl Biquad {
 
 /// The frames a changed setting takes to replace the old one: the new filters
 /// first settle unheard on the running signal, then the two are blended.
+#[cfg(target_arch = "x86_64")]
+const GROUP: usize = 5;
 const SETTLE_SECONDS: f64 = 0.015;
 const BLEND_SECONDS: f64 = 0.030;
 
@@ -630,17 +809,30 @@ impl Stage {
             for frame in &mut *frames {
                 *frame = frame.map(|s| if s.is_finite() { s * self.gain } else { 0.0 });
             }
-            let (groups, tail) = self.chain.as_chunks_mut::<3>();
-            for group in groups {
-                for frame in &mut *frames {
-                    for filter in &mut *group {
-                        filter.run(frame);
-                    }
+            #[cfg(target_arch = "x86_64")]
+            {
+                let (groups, tail) = self.chain.as_chunks_mut::<GROUP>();
+                for group in groups {
+                    Biquad::run_group(group, frames);
+                }
+                for filter in tail {
+                    Biquad::run_group(std::array::from_mut(filter), frames);
                 }
             }
-            for filter in tail {
-                for frame in &mut *frames {
-                    filter.run(frame);
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                let (groups, tail) = self.chain.as_chunks_mut::<3>();
+                for group in groups {
+                    for frame in &mut *frames {
+                        for filter in &mut *group {
+                            filter.run(frame);
+                        }
+                    }
+                }
+                for filter in tail {
+                    for frame in &mut *frames {
+                        filter.run(frame);
+                    }
                 }
             }
         }
@@ -846,6 +1038,32 @@ mod tests {
 
     fn rms(samples: &[f64]) -> f64 {
         (samples.iter().map(|s| s * s).sum::<f64>() / samples.len() as f64).sqrt()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn grouped_sse2_fallback_keeps_the_signal_and_history_without_fma() {
+        let mut single = [
+            Biquad::peaking(60.0, 1.0, 5.0, 48_000.0),
+            Biquad::peaking(970.0, 1.2, -2.0, 48_000.0),
+            Biquad::peaking(9000.0, 0.9, 3.0, 48_000.0),
+        ];
+        let mut grouped = single;
+        for size in [1, 21, 512, 97] {
+            let mut signal: Vec<_> = (0..size)
+                .map(|i| [(i as f64 * 0.31).sin(), (i as f64 * 0.22).cos()])
+                .collect();
+            let mut expected = signal.clone();
+            for frame in &mut expected {
+                for filter in &mut single {
+                    filter.run_sse(frame);
+                }
+            }
+            Biquad::run_group_sse(&mut grouped, &mut signal);
+            for (output, reference) in signal.into_iter().zip(expected) {
+                assert_eq!(output.map(f64::to_bits), reference.map(f64::to_bits));
+            }
+        }
     }
 
     #[test]
@@ -1135,6 +1353,30 @@ mod tests {
 
     /// With headroom, a preset changes the sound of music, not its volume,
     /// and still raises what it is there to raise.
+    #[test]
+    fn comparison_never_boosts_and_leaves_bypass_alone() {
+        let a = EqSettings {
+            on: true,
+            ..Default::default()
+        };
+        let b = EqSettings {
+            preamp_db: -5.,
+            ..a
+        };
+        let [x, y] = EqSettings::compare([a, b], 44100).unwrap();
+        assert_eq!(x, y);
+        assert_eq!(x.preamp_db, -5.);
+        assert!(EqSettings::compare([a, EqSettings::default()], 44100).is_none());
+        let pure = EqSettings {
+            engine: engine::Engine {
+                mode: engine::Mode::Pure,
+                ..a.engine
+            },
+            ..a
+        };
+        assert!(EqSettings::compare([pure, b], 48000).is_none());
+    }
+
     #[test]
     fn headroom_keeps_the_loudness_and_leaves_the_boost_audible() {
         for preset in PRESETS {

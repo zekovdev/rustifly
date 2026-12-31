@@ -66,6 +66,8 @@ struct Detector {
     cursor: usize,
     active: usize,
     kernel: &'static Kernel,
+    #[cfg(target_arch = "x86_64")]
+    avx2: bool,
 }
 
 struct Kernel {
@@ -103,6 +105,130 @@ impl Kernel {
     }
 }
 
+// Keep the portable release's two rounding steps even on CPUs that could
+// fuse them. Only an explicit FMA build uses the local profile's arithmetic.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+unsafe fn accumulate(
+    sum: std::arch::x86_64::__m256d,
+    signal: std::arch::x86_64::__m256d,
+    weight: std::arch::x86_64::__m256d,
+) -> std::arch::x86_64::__m256d {
+    use std::arch::x86_64::*;
+    #[cfg(target_feature = "fma")]
+    unsafe {
+        _mm256_fmadd_pd(signal, weight, sum)
+    }
+    #[cfg(not(target_feature = "fma"))]
+    unsafe {
+        _mm256_add_pd(sum, _mm256_mul_pd(signal, weight))
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn detect_avx2(
+    even: &[[f64; 4]; POINTS / 2],
+    odd: &[[f64; 4]; POINTS / 2],
+    samples: &[[f64; 2]],
+) -> f64 {
+    use std::arch::x86_64::*;
+    unsafe {
+        let mut le = _mm256_setzero_pd();
+        let mut lo = _mm256_setzero_pd();
+        let mut re = _mm256_setzero_pd();
+        let mut ro = _mm256_setzero_pd();
+        #[inline(always)]
+        unsafe fn widen(v: std::arch::x86_64::__m128d) -> std::arch::x86_64::__m256d {
+            unsafe { _mm256_insertf128_pd(_mm256_castpd128_pd256(v), v, 1) }
+        }
+        for j in 0..POINTS / 2 {
+            let a = _mm_loadu_pd(samples.get_unchecked(j).as_ptr());
+            let b = _mm_loadu_pd(samples.get_unchecked(POINTS - 1 - j).as_ptr());
+            let plus = _mm_add_pd(a, b);
+            let minus = _mm_sub_pd(a, b);
+            let lp = widen(_mm_unpacklo_pd(plus, plus));
+            let rp = widen(_mm_unpackhi_pd(plus, plus));
+            let lm = widen(_mm_unpacklo_pd(minus, minus));
+            let rm = widen(_mm_unpackhi_pd(minus, minus));
+            let e = _mm256_loadu_pd(even.get_unchecked(j).as_ptr());
+            let o = _mm256_loadu_pd(odd.get_unchecked(j).as_ptr());
+            le = accumulate(le, lp, e);
+            re = accumulate(re, rp, e);
+            lo = accumulate(lo, lm, o);
+            ro = accumulate(ro, rm, o);
+        }
+        let (mut le_a, mut lo_a, mut re_a, mut ro_a) = ([0f64; 4], [0f64; 4], [0f64; 4], [0f64; 4]);
+        _mm256_storeu_pd(le_a.as_mut_ptr(), le);
+        _mm256_storeu_pd(lo_a.as_mut_ptr(), lo);
+        _mm256_storeu_pd(re_a.as_mut_ptr(), re);
+        _mm256_storeu_pd(ro_a.as_mut_ptr(), ro);
+        let mut best = 0f64;
+        for j in 0..4 {
+            best = best
+                .max(le_a[j].abs() + lo_a[j].abs())
+                .max(re_a[j].abs() + ro_a[j].abs());
+        }
+        best
+    }
+}
+
+/// Both windows share kernel loads and broadcasts, preserving the tap
+/// order and rounding of the single-window path.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn detect_avx2_pair(
+    even: &[[f64; 4]; POINTS / 2],
+    odd: &[[f64; 4]; POINTS / 2],
+    s0: &[[f64; 2]],
+    s1: &[[f64; 2]],
+) -> [f64; 2] {
+    use std::arch::x86_64::*;
+    unsafe {
+        #[inline(always)]
+        unsafe fn widen(v: __m128d) -> __m256d {
+            unsafe { _mm256_insertf128_pd(_mm256_castpd128_pd256(v), v, 1) }
+        }
+        macro_rules! tap {
+            ($s:expr, $le:ident, $re:ident, $lo:ident, $ro:ident, $i:expr, $e:expr, $o:expr) => {{
+                let a = _mm_loadu_pd($s.get_unchecked($i).as_ptr());
+                let b = _mm_loadu_pd($s.get_unchecked(POINTS - 1 - $i).as_ptr());
+                let plus = _mm_add_pd(a, b);
+                let minus = _mm_sub_pd(a, b);
+                $le = accumulate($le, widen(_mm_unpacklo_pd(plus, plus)), $e);
+                $re = accumulate($re, widen(_mm_unpackhi_pd(plus, plus)), $e);
+                $lo = accumulate($lo, widen(_mm_unpacklo_pd(minus, minus)), $o);
+                $ro = accumulate($ro, widen(_mm_unpackhi_pd(minus, minus)), $o);
+            }};
+        }
+        let z = _mm256_setzero_pd();
+        let (mut le0, mut re0, mut lo0, mut ro0) = (z, z, z, z);
+        let (mut le1, mut re1, mut lo1, mut ro1) = (z, z, z, z);
+        for i in 0..POINTS / 2 {
+            let e = _mm256_loadu_pd(even.get_unchecked(i).as_ptr());
+            let o = _mm256_loadu_pd(odd.get_unchecked(i).as_ptr());
+            tap!(s0, le0, re0, lo0, ro0, i, e, o);
+            tap!(s1, le1, re1, lo1, ro1, i, e, o);
+        }
+        let best = |le: __m256d, re: __m256d, lo: __m256d, ro: __m256d| -> f64 {
+            let (mut le_a, mut lo_a, mut re_a, mut ro_a) =
+                ([0f64; 4], [0f64; 4], [0f64; 4], [0f64; 4]);
+            _mm256_storeu_pd(le_a.as_mut_ptr(), le);
+            _mm256_storeu_pd(lo_a.as_mut_ptr(), lo);
+            _mm256_storeu_pd(re_a.as_mut_ptr(), re);
+            _mm256_storeu_pd(ro_a.as_mut_ptr(), ro);
+            let mut out = 0f64;
+            for j in 0..4 {
+                out = out
+                    .max(le_a[j].abs() + lo_a[j].abs())
+                    .max(re_a[j].abs() + ro_a[j].abs());
+            }
+            out
+        };
+        [best(le0, re0, lo0, ro0), best(le1, re1, lo1, ro1)]
+    }
+}
+
 impl Detector {
     fn new() -> Self {
         // Normalized sample offsets are independent of device rate.
@@ -112,6 +238,8 @@ impl Detector {
             cursor: 0,
             active: 0,
             kernel: &KERNEL,
+            #[cfg(target_arch = "x86_64")]
+            avx2: std::is_x86_feature_detected!("avx2"),
         }
     }
 
@@ -137,6 +265,13 @@ impl Detector {
         }
         self.active -= 1;
         let samples = &self.history[self.cursor..self.cursor + POINTS];
+        #[cfg(target_arch = "x86_64")]
+        if self.avx2 {
+            // SAFETY: AVX2 was detected at construction; the kernel arrays and
+            // the 32-sample window are in place.
+            let best = unsafe { detect_avx2(&self.kernel.even, &self.kernel.odd, samples) };
+            return peak.max(best);
+        }
         // Symmetric fractional phases share a pair of multiply-accumulates.
         // Four independent phase lanes, with no reassociation across taps.
         // max(|a + b|, |a - b|) = |a| + |b| for either channel.
@@ -161,6 +296,53 @@ impl Detector {
                 .max(re[i].abs() + ro[i].abs());
         }
         best
+    }
+}
+
+impl Detector {
+    /// Compute two consecutive peaks from overlapping windows. Write the second
+    /// frame into the mirror first, leaving the oldest sample of the first window
+    /// intact until both convolutions finish. This also works across ring wrap.
+    #[inline(always)]
+    fn push2(&mut self, frames: [[f64; 2]; 2], knee: f64) -> [f64; 2] {
+        #[cfg(target_arch = "x86_64")]
+        if self.avx2 {
+            let at = self.cursor;
+            let start = (at + 1) % POINTS;
+            self.history[at] = frames[0];
+            self.history[at + POINTS] = frames[0];
+            self.history[start + POINTS] = frames[1];
+            let mut peaks = frames.map(|[l, r]| l.abs().max(r.abs()));
+            let needed = peaks.map(|peak| {
+                if peak > QUIET || knee < 0.79 {
+                    self.active = POINTS;
+                }
+                let active = self.active != 0;
+                self.active = self.active.saturating_sub(1);
+                active
+            });
+            let window = &self.history[start..=start + POINTS];
+            let (even, odd) = (&self.kernel.even, &self.kernel.odd);
+            // SAFETY: AVX2 was detected at construction. Both windows contain POINTS pairs.
+            unsafe {
+                match needed {
+                    [true, true] => {
+                        let best = detect_avx2_pair(even, odd, &window[..POINTS], &window[1..]);
+                        peaks[0] = peaks[0].max(best[0]);
+                        peaks[1] = peaks[1].max(best[1]);
+                    }
+                    [true, false] => {
+                        peaks[0] = peaks[0].max(detect_avx2(even, odd, &window[..POINTS]))
+                    }
+                    [false, true] => peaks[1] = peaks[1].max(detect_avx2(even, odd, &window[1..])),
+                    [false, false] => {}
+                }
+            }
+            self.history[start] = frames[1];
+            self.cursor = (start + 1) % POINTS;
+            return peaks;
+        }
+        frames.map(|frame| self.push(frame, knee))
     }
 }
 
@@ -385,60 +567,80 @@ impl Limiter {
         let knee_end = from_db(threshold_db + KNEE_DB / 2.0);
         let threshold = from_db(threshold_db);
         let delay = self.held.len();
+        let clean = |v: f64| if v.is_finite() { v } else { 0.0 };
         let mut last_peak = -1.0;
         let mut target = 1.0;
-        for frame in frames.chunks_mut(2) {
-            let clean = |v: f64| if v.is_finite() { v } else { 0.0 };
-            let pair = [clean(frame[0]), clean(frame.get(1).copied().unwrap_or(0.0))];
-            let incoming = self.detector.push(pair, knee_start);
-            // A one-frame hit must drive attack until its delayed copy
-            // leaves. Every peak enters and leaves the queue at most once.
-            self.remember(incoming);
-            let peak = self.peaks[0].1.max(1e-12);
-            if peak != last_peak {
-                target = if peak <= knee_start {
-                    1.0
-                } else if peak >= knee_end {
-                    threshold / peak
-                } else {
-                    from_db(-reduction_db(to_db(peak) - threshold_db))
-                };
-                last_peak = peak;
+        // Bound scratch space even when a decoder delivers a large packet.
+        // Never restart the gain envelope or quiet fast path at a tile edge.
+        let mut peaks = [0.0; 256];
+        for block in frames.chunks_mut(peaks.len() * 2) {
+            let (quads, rest) = block.as_chunks::<4>();
+            for (dst, quad) in peaks.as_chunks_mut::<2>().0.iter_mut().zip(quads) {
+                *dst = self.detector.push2(
+                    [
+                        [clean(quad[0]), clean(quad[1])],
+                        [clean(quad[2]), clean(quad[3])],
+                    ],
+                    knee_start,
+                );
             }
-            // Reduce gain quickly and restore it slowly.
-            let coefficient = if target < self.gain {
-                self.attack
-            } else {
-                self.release
-            };
-            self.gain += (target - self.gain) * coefficient;
+            for (dst, frame) in peaks[quads.len() * 2..].iter_mut().zip(rest.chunks(2)) {
+                *dst = self.detector.push(
+                    [clean(frame[0]), frame.get(1).copied().map_or(0.0, clean)],
+                    knee_start,
+                );
+            }
+            for (frame, &incoming) in block.chunks_mut(2).zip(&peaks) {
+                let pair = [clean(frame[0]), clean(frame.get(1).copied().unwrap_or(0.0))];
+                // A one-frame hit must drive attack until its delayed copy
+                // leaves. Every peak enters and leaves the queue at most once.
+                self.remember(incoming);
+                let peak = self.peaks[0].1.max(1e-12);
+                if peak != last_peak {
+                    target = if peak <= knee_start {
+                        1.0
+                    } else if peak >= knee_end {
+                        threshold / peak
+                    } else {
+                        from_db(-reduction_db(to_db(peak) - threshold_db))
+                    };
+                    last_peak = peak;
+                }
+                // Reduce gain quickly and restore it slowly.
+                let coefficient = if target < self.gain {
+                    self.attack
+                } else {
+                    self.release
+                };
+                self.gain += (target - self.gain) * coefficient;
 
-            let due = std::mem::replace(&mut self.held[self.next], pair);
-            self.next += 1;
-            if self.next == delay {
-                self.next = 0;
-            }
-            // Even extreme boosts or a suddenly lowered ceiling must not
-            // distort just one channel. Keep the guard linked, too.
-            let level = due[0].abs().max(due[1].abs());
-            if level * self.gain > full_scale {
-                self.guarded = true;
-                self.gain = threshold.min(full_scale) / level;
-            }
-            let gain = if self.pure || self.bypass > 0. {
-                let step = 1. / (delay as f64 * 2.);
-                self.bypass = if self.pure {
-                    (self.bypass + step).min(1.)
+                let due = std::mem::replace(&mut self.held[self.next], pair);
+                self.next += 1;
+                if self.next == delay {
+                    self.next = 0;
+                }
+                // Even extreme boosts or a suddenly lowered ceiling must not
+                // distort just one channel. Keep the guard linked, too.
+                let level = due[0].abs().max(due[1].abs());
+                if level * self.gain > full_scale {
+                    self.guarded = true;
+                    self.gain = threshold.min(full_scale) / level;
+                }
+                let gain = if self.pure || self.bypass > 0. {
+                    let step = 1. / (delay as f64 * 2.);
+                    self.bypass = if self.pure {
+                        (self.bypass + step).min(1.)
+                    } else {
+                        (self.bypass - step).max(0.)
+                    };
+                    (self.gain + (1. - self.gain) * self.bypass)
+                        .min(full_scale / level.max(f64::MIN_POSITIVE))
                 } else {
-                    (self.bypass - step).max(0.)
+                    self.gain
                 };
-                (self.gain + (1. - self.gain) * self.bypass)
-                    .min(full_scale / level.max(f64::MIN_POSITIVE))
-            } else {
-                self.gain
-            };
-            for (sample, held) in frame.iter_mut().zip(due) {
-                *sample = (held * gain).clamp(-full_scale, full_scale);
+                for (sample, held) in frame.iter_mut().zip(due) {
+                    *sample = (held * gain).clamp(-full_scale, full_scale);
+                }
             }
         }
     }
@@ -584,6 +786,61 @@ mod tests {
             let before = samples.len();
             limiter.process(&mut samples, 1.0);
             assert_eq!(samples.len(), before, "a block of {frames} frames");
+        }
+    }
+
+    #[test]
+    fn paired_detector_matches_single_pushes_through_wraps_and_quiet_edges() {
+        for mode in 0..2 {
+            let mut paired = Detector::new();
+            let mut single = Detector::new();
+            #[cfg(target_arch = "x86_64")]
+            for d in [&mut paired, &mut single] {
+                d.avx2 &= mode != 0;
+            }
+            for i in 0..800 {
+                let knee = if i % 173 == 0 { 0.6 } else { 0.8 };
+                let pair = [2 * i, 2 * i + 1].map(|j| {
+                    let level = if j % 103 < 41 { 1.6 } else { 0.05 };
+                    let t = (j + mode) as f64;
+                    [level * (t * 0.132).sin(), level * (t * 0.37).cos()]
+                });
+                let want = pair.map(|f| single.push(f, knee));
+                assert_eq!(
+                    paired.push2(pair, knee).map(f64::to_bits),
+                    want.map(f64::to_bits)
+                );
+                if i % 43 == 0 {
+                    assert_eq!(paired.push(pair[0], knee), single.push(pair[0], knee));
+                }
+                assert_eq!(paired.active, single.active);
+                assert_eq!(paired.history, single.history);
+                assert_eq!(paired.cursor, single.cursor);
+            }
+        }
+    }
+
+    #[test]
+    fn large_packets_match_single_frames_including_a_partial_tail() {
+        let mut batch = Limiter::new(48000.);
+        let mut reference = Limiter::new(48000.);
+        for n in [511, 512, 513, 8192, 32771] {
+            let mut samples: Vec<_> = (0..n).map(|i| (i as f64 * 0.193).cos() * 1.37).collect();
+            samples[n / 2] = f64::NAN;
+            let mut expected = samples.clone();
+            let mut guarded = false;
+            for frame in expected.chunks_mut(2) {
+                reference.process(frame, 1.);
+                guarded |= reference.guarded;
+            }
+            batch.process(&mut samples, 1.);
+            assert_eq!(batch.guarded, guarded);
+            assert!(
+                samples
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            );
         }
     }
 

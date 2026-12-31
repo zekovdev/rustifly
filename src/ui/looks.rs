@@ -24,14 +24,32 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
     let columns = (((room + GAP) / (LEAST + GAP)) as usize).clamp(1, 3);
     let width = (room - GAP * (columns as f32 - 1.0)) / columns as f32;
     // A palette file or the desktop's colours are no look of ours.
-    let chosen = (palette == app.settings.skin.palette(palette.dark)).then_some(app.settings.skin);
+    let chosen = app.preview_skin.or_else(|| {
+        (palette == app.settings.skin.palette(palette.dark)).then_some(app.settings.skin)
+    });
     ui.spacing_mut().item_spacing = vec2(GAP, GAP);
     for row in Skin::ALL.chunks(columns) {
         ui.horizontal(|ui| {
             for skin in row {
                 if choice(ui, &palette, *skin, width, chosen == Some(*skin)) {
-                    app.actions.push(Action::SetSkin(*skin));
+                    app.preview_skin = Some(*skin);
+                    ui.ctx().request_repaint();
                 }
+            }
+        });
+    }
+    if let Some(skin) = app.preview_skin {
+        let de = app.locale == crate::i18n::Locale::German;
+        ui.horizontal_wrapped(|ui| {
+            if theme::pill_button(ui, &palette, if de { "Übernehmen" } else { "Apply" }, true)
+                .clicked()
+            {
+                app.actions.push(Action::SetSkin(skin));
+            }
+            if theme::tab_button(ui, None, if de { "Abbrechen" } else { "Cancel" }, false).clicked()
+            {
+                app.preview_skin = None;
+                ui.ctx().request_repaint();
             }
         });
     }

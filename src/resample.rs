@@ -112,6 +112,8 @@ impl Resampler {
             let reach = &self.input[start..start + width * self.channels];
             if self.channels == 2 {
                 out.extend_from_slice(&stereo_dot(reach, taps));
+            } else if self.channels == 1 {
+                out.push(mono_dot(reach, taps));
             } else {
                 for channel in 0..self.channels {
                     let sum: f32 = taps
@@ -167,6 +169,21 @@ fn stereo_dot(reach: &[f32], taps: &[f32]) -> [f32; 2] {
         }
     }
     [sum_lanes(sums.map(|s| s[0])), sum_lanes(sums.map(|s| s[1]))]
+}
+
+/// One channel of one output frame, accumulated in the same `LANES` parts
+/// as `stereo_dot` so the compiler keeps the sums in vector registers.
+#[inline(always)]
+fn mono_dot(reach: &[f32], taps: &[f32]) -> f32 {
+    let mut sums = [0.0f32; LANES];
+    let (frames, _) = reach.as_chunks::<LANES>();
+    let (taps, _) = taps.as_chunks::<LANES>();
+    for (frames, taps) in frames.iter().zip(taps) {
+        for ((sum, &frame), &tap) in sums.iter_mut().zip(frames).zip(taps) {
+            *sum += frame * tap;
+        }
+    }
+    sum_lanes(sums)
 }
 
 /// Reduce adjacent pairs before the final tree, halving the longest

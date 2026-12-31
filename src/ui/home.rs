@@ -78,6 +78,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     layout.draw(ui, "top-mixes", shelf_key(&app.home.top_mixes), |ui| {
                         top_mixes(app, ui)
                     });
+                    local_mix(app, ui);
                 }
                 2 => layout.draw(ui, "releases", shelf_key(&app.home.new_releases), |ui| {
                     new_releases(app, ui)
@@ -487,9 +488,18 @@ fn spotlight(app: &App, ui: &egui::Ui, rect: Rect) -> Option<Tile> {
             slot = slot.wrapping_add(1);
             since = now;
         }
+        // Warm the next full-resolution texture before the crossfade.
+        let warm = now - since >= 22.0;
+        if warm {
+            let next = candidates[slot.wrapping_add(1) % candidates.len()].0;
+            if let Some(url) = tracks[next].image(px) {
+                let _ = widgets::cover_copy(ui, url, rect.size(), Some(app.backend.art()));
+            }
+        }
+        let deadline = if warm { 24.0 } else { 22.0 };
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs_f64(
-                (since + 24.0 - now).max(0.0),
+                (since + deadline - now).max(0.001),
             ));
     }
     ui.data_mut(|d| *d.get_temp_mut_or(id, (slot, since)) = (slot, since));
@@ -873,6 +883,104 @@ fn made_for_you(app: &mut App, ui: &mut egui::Ui, recent: &[Page]) {
             });
         },
     );
+}
+
+/// Only materialise the selected period. Keep a single result even when
+/// listeners change periods repeatedly. Never address a cache by title.
+fn local_mix(app: &mut App, ui: &mut egui::Ui) {
+    if app.studio.private
+        || app.studio.songs.is_empty()
+        || app.studio.timeline.is_empty()
+        || app.user_id().is_none()
+    {
+        return;
+    }
+    let de = app.locale == crate::i18n::Locale::German;
+    let id = ui.scope_id().with("personal-period");
+    let mut days = ui.data(|d| d.get_temp::<i32>(id)).unwrap_or(30);
+    theme::section_title(
+        ui,
+        &app.palette,
+        if de {
+            "Dein Mix · Lokaler Verlauf"
+        } else {
+            "Your mix · Local history"
+        },
+    );
+    ui.horizontal_wrapped(|ui| {
+        for period in [7, 30, 180] {
+            let label = if de {
+                format!("{period} Tage")
+            } else {
+                format!("{period} days")
+            };
+            if theme::tab_button(ui, None, &label, days == period).clicked() {
+                days = period;
+                ui.data_mut(|d| d.insert_temp(id, days));
+            }
+        }
+        let date = jiff::ZonedDateTime::now().date();
+        let key = egui::Id::unique((
+            app.user_id(),
+            date,
+            days,
+            app.studio.mix_stamp(),
+            app.studio.timeline.front(),
+            app.studio.timeline.len(),
+        ));
+        let cached = ui.data(|d| d.get_temp::<(egui::Id, Arc<Vec<String>>)>(id.with("tracks")));
+        let songs = match cached {
+            Some((stamp, titles)) if stamp == key => titles,
+            _ => {
+                let titles = Arc::new(app.studio.personal_mix(date, days));
+                ui.data_mut(|d| d.insert_temp(id.with("tracks"), (key, titles.clone())));
+                titles
+            }
+        };
+        if songs.is_empty() {
+            ui.weak(if de {
+                "Noch keine Wiedergaben in diesem Zeitraum"
+            } else {
+                "No plays in this period yet"
+            });
+            return;
+        }
+        let play = if de {
+            format!("Abspielen · {}", songs.len())
+        } else {
+            format!("Play · {}", songs.len())
+        };
+        if theme::pill_button(ui, &app.palette, &play, true).clicked() {
+            app.actions.push(Action::PlayUris {
+                uris: (*songs).clone(),
+                index: 0,
+            });
+        }
+        if theme::tab_button(
+            ui,
+            None,
+            if de {
+                "Als Playlist speichern"
+            } else {
+                "Save as playlist"
+            },
+            false,
+        )
+        .clicked()
+        {
+            let name = if de {
+                format!("Rustifly · {days} Tage")
+            } else {
+                format!("Rustifly · {days} days")
+            };
+            app.actions.push(Action::CreatePlaylist {
+                name,
+                public: false,
+                add_uris: (*songs).clone(),
+            });
+        }
+    });
+    ui.add_space(16.);
 }
 
 fn top_mixes(app: &mut App, ui: &mut egui::Ui) {

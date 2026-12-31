@@ -124,23 +124,35 @@ pub fn glide(ctx: &egui::Context, id: egui::Id, target: f32, seconds: f32) -> f3
             *state = (target, target, now);
             return (target, false);
         }
-        let (from, to, started) = *state;
-        if from == to && to == target {
-            return (target, false);
-        }
-        let part = ((now - started) / f64::from(seconds)) as f32;
-        let value = from + (to - from) * ease_out(part);
-        if (to - target).abs() > 0.01 {
-            *state = (value, target, now);
-            (value, true)
-        } else {
-            (value, part < 1.0 && from != to)
-        }
+        advance(state, target, now, seconds)
     });
     if repaint {
         ctx.request_repaint();
     }
     value
+}
+
+fn advance(state: &mut (f32, f32, f64), target: f32, now: f64, seconds: f32) -> (f32, bool) {
+    let (from, to, started) = *state;
+    if seconds <= 0.0 || (from == to && to == target) {
+        *state = (target, target, now);
+        return (target, false);
+    }
+    let part = ((now - started) / f64::from(seconds)) as f32;
+    let value = if part >= 1.0 {
+        to
+    } else {
+        from + (to - from) * ease_out(part)
+    };
+    if (to - target).abs() > 0.01 {
+        *state = (value, target, now);
+        (value, value != target)
+    } else if part >= 1.0 || from == to {
+        *state = (to, to, now);
+        (to, false)
+    } else {
+        (value, true)
+    }
 }
 
 fn reduced_id() -> egui::Id {
@@ -199,6 +211,24 @@ fn system_reduced(desktop_animations: Option<bool>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_press_focus_reversals_keep_the_visible_value() {
+        for seconds in [0.09, 0.12, 0.18, 0.3] {
+            let mut s = (0., 0., 0.);
+            let mut target = 0.;
+            for step in 1..=12 {
+                let t = step as f64 / 120.;
+                let (visible, _) = advance(&mut s, target, t, seconds);
+                target = 1. - target;
+                let (resumed, _) = advance(&mut s, target, t, seconds);
+                assert_eq!(visible, resumed);
+                assert!((0.0..=1.0).contains(&visible));
+            }
+            assert_eq!(advance(&mut s, target, 1., seconds), (target, false));
+            assert_eq!(advance(&mut s, 1., 2., 0.), (1., false));
+        }
+    }
 
     #[test]
     fn the_system_is_asked_at_most_once_a_second() {

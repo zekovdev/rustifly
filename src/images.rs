@@ -3,10 +3,23 @@
 //! itself (see [`crate::local_tags`]).
 
 mod raster;
+mod scale;
+
+pub(crate) use scale::{
+    Kernel as ScaleKernel, blur_image as scale_blur, resize_image as scale_resize,
+    thumbnail_image as scale_thumbnail,
+};
+
+#[cfg(test)]
+thread_local! {
+    // Per-thread so concurrent tests and actual worker I/O cannot affect
+    // the UI thread assertion.
+    pub(crate) static DISK_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -126,8 +139,94 @@ struct PaintedCopy {
     painted: Instant,
 }
 
+/// At most one desktop cover lookup. An Arc identifies a request even
+/// across rapid A → B → A changes. No filesystem call holds this lock.
+struct MediaLookup {
+    url: Arc<str>,
+    fetch: bool,
+    file: Option<PathBuf>,
+    retry: Option<Instant>,
+}
+
+// Drain a burst with at most four concurrent blocking jobs. Limiting reads
+// with permits alone can still start a thread per handoff because the worker
+// that sent a result may not yet be idle. Queue only paths, never image data.
+struct DiskRequest {
+    path: PathBuf,
+    result: tokio::sync::oneshot::Sender<Option<Vec<u8>>>,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+#[derive(Default)]
+struct DiskReads {
+    pending: std::collections::VecDeque<DiskRequest>,
+    running: usize,
+}
+
+impl DiskReads {
+    async fn read(
+        queue: &Arc<Mutex<Self>>,
+        path: PathBuf,
+        slot: tokio::sync::OwnedSemaphorePermit,
+    ) -> Option<Vec<u8>> {
+        let (result, receive) = tokio::sync::oneshot::channel();
+        {
+            let mut work = queue.lock().unwrap_or_else(|e| e.into_inner());
+            work.pending.push_back(DiskRequest {
+                path,
+                result,
+                _slot: slot,
+            });
+            if work.running < 4 {
+                work.running += 1;
+                let queue = queue.clone();
+                tokio::task::spawn_blocking(move || Self::drain(&queue));
+            }
+        }
+        receive.await.ok().flatten()
+    }
+
+    fn drain(queue: &Mutex<Self>) {
+        loop {
+            let job = {
+                let mut work = queue.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(job) = work.pending.pop_front() else {
+                    work.running -= 1;
+                    return;
+                };
+                job
+            };
+            if !job.result.is_closed() {
+                let _ = job.result.send(Self::read_file(&job.path));
+            }
+        }
+    }
+
+    fn read_file(path: &Path) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let file = std::fs::File::open(path).ok()?;
+        let len = file.metadata().ok()?.len();
+        if len > MAX_ART_BYTES as u64 {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(len as usize);
+        file.take(MAX_ART_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        (bytes.len() <= MAX_ART_BYTES).then_some(bytes)
+    }
+}
+
 struct Inner {
+    media: Mutex<Option<MediaLookup>>,
+    /// Limit cold file reads only. Network, decoding and playback never wait
+    /// on disk permits once the cache lookup finishes.
+    disk_slots: Arc<tokio::sync::Semaphore>,
+    disk_reads: Arc<Mutex<DiskReads>>,
     decodes: Arc<Decodes>,
+    /// Conservative between sweeps. New bytes count immediately, released
+    /// bytes are reconciled on the next sweep without locking on cache hits.
+    charged: AtomicUsize,
     entries: Mutex<HashMap<String, Entry>>,
     /// The scaled copies of each artwork on the GPU, by artwork URL and
     /// copy URI. Kept apart from `entries`, which drops an artwork's entry
@@ -156,7 +255,11 @@ impl ArtLoader {
         let _ = std::fs::create_dir_all(&cache_dir);
         Self {
             inner: Arc::new(Inner {
+                media: Mutex::default(),
+                disk_slots: Arc::new(tokio::sync::Semaphore::new(32)),
+                disk_reads: Arc::default(),
                 decodes: Arc::default(),
+                charged: AtomicUsize::new(0),
                 entries: Mutex::new(HashMap::new()),
                 textures: Mutex::new(HashMap::new()),
                 discards: Mutex::new(HashMap::new()),
@@ -233,10 +336,23 @@ impl ArtLoader {
         }
     }
 
+    /// Check once per pass so a long scroll cannot fill twenty seconds'
+    /// worth of textures before the normal maintenance pass.
+    pub(crate) fn check_pressure(&self, ctx: &egui::Context) {
+        let charged = self.inner.charged.load(Ordering::Relaxed);
+        if charged > HELD_BYTES / 2 && (charged > HELD_BYTES || background(ctx)) {
+            self.sweep(ctx, false);
+        }
+    }
+
     /// Evicts failed entries, copies of a cover no longer painted at their
     /// size, and the oldest artwork above the memory limit, with every
     /// scaled copy of it on the GPU.
     pub fn evict(&self, ctx: &egui::Context) {
+        self.sweep(ctx, true);
+    }
+
+    fn sweep(&self, ctx: &egui::Context, periodic: bool) {
         let superseded = superseded(
             &mut self
                 .inner
@@ -247,9 +363,7 @@ impl ArtLoader {
         for uri in superseded {
             ctx.forget_image(&uri);
         }
-        let background = ctx.input(|i| {
-            !i.viewport().focused.unwrap_or(i.focused) || i.viewport().minimized == Some(true)
-        });
+        let background = background(ctx);
         let budget = if background {
             HELD_BYTES / 2
         } else {
@@ -270,7 +384,7 @@ impl ArtLoader {
                     .map_or(0, |copies| copies.values().map(|copy| copy.bytes).sum());
                 match entry {
                     // Forget failures so a later request can retry.
-                    Entry::Failed(_) => failed.push(url.clone()),
+                    Entry::Failed(_) if periodic || scaled > 0 => failed.push(url.clone()),
                     Entry::Ready {
                         last_used,
                         retained,
@@ -282,7 +396,20 @@ impl ArtLoader {
                             held.push((url, *last_used, *retained + scaled));
                         }
                     }
-                    Entry::Pending => {}
+                    Entry::Failed(_) | Entry::Pending => {}
+                }
+            }
+            // egui can forget a source URI while its scaled copies are
+            // still live. Charge these once, using their last actual paint.
+            for (url, copies) in textures.iter() {
+                if !entries.contains_key(url)
+                    && let Some(last) = copies.values().map(|copy| copy.painted).max()
+                {
+                    if last.elapsed().as_secs() > if background { 45 } else { 300 } {
+                        failed.push(url.clone());
+                    } else {
+                        held.push((url, last, copies.values().map(|copy| copy.bytes).sum()));
+                    }
                 }
             }
             failed.extend(over_budget(held, budget).into_iter().cloned());
@@ -301,6 +428,29 @@ impl ArtLoader {
             ctx.forget_image(&url);
             self.forget(&url);
         }
+        // Same lock order as above. Reloading sources retain their previous
+        // textures until completion, so include those handles as well.
+        let entries = self.inner.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let textures = self
+            .inner
+            .textures
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let sources = entries
+            .values()
+            .map(|entry| match entry {
+                Entry::Ready { retained, .. } => *retained,
+                _ => 0,
+            })
+            .sum::<usize>();
+        let painted = textures
+            .values()
+            .flat_map(HashMap::values)
+            .map(|copy| copy.bytes)
+            .sum::<usize>();
+        self.inner
+            .charged
+            .store(sources + painted, Ordering::Relaxed);
     }
 
     /// The disk-cache file holding `url`'s artwork, once it has been fetched.
@@ -311,10 +461,59 @@ impl ArtLoader {
     /// remote URL: macOS loads cover art itself, synchronously, inside a
     /// callback that cannot report a failure.
     pub fn cached_file(&self, url: &str) -> Option<PathBuf> {
+        #[cfg(test)]
+        DISK_CALLS.set(DISK_CALLS.get() + 1);
         let path = self.inner.cache_path(url);
         std::fs::metadata(&path)
             .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
             .then_some(path)
+    }
+
+    pub(crate) fn media_file(
+        &self,
+        ctx: &egui::Context,
+        url: &str,
+        fetch: bool,
+    ) -> Option<PathBuf> {
+        let mut slot = self.inner.media.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(job) = slot.as_ref()
+            && job.url.as_ref() == url
+            && job.fetch == fetch
+            && job.retry.is_none_or(|retry| Instant::now() < retry)
+        {
+            return job.file.clone();
+        }
+        let url: Arc<str> = url.into();
+        *slot = Some(MediaLookup {
+            url: url.clone(),
+            fetch,
+            file: None,
+            retry: None,
+        });
+        drop(slot);
+        let art = self.clone();
+        let ctx = ctx.clone();
+        self.inner.runtime.spawn_blocking(move || {
+            let file = art.cached_file(&url);
+            let mut slot = art.inner.media.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(job) = slot.as_mut().filter(|j| Arc::ptr_eq(&j.url, &url)) else {
+                return;
+            };
+            if file.is_some() {
+                job.file = file;
+                drop(slot);
+                ctx.request_repaint();
+            } else if job.file.is_none() {
+                // Successful writes publish the path immediately. Only
+                // retry a missing or externally supplied file on a later
+                // regular tick, without a dedicated wake-up.
+                job.retry = Some(Instant::now() + Duration::from_secs(1));
+                if fetch {
+                    art.prefetch_unless_loaded(&ctx, &url);
+                }
+            }
+        });
+        None
     }
 
     /// Starts the download for `url` while nothing is drawing it, so the
@@ -324,6 +523,22 @@ impl ArtLoader {
     /// Artwork already held, already on its way, or addressed by a scheme
     /// this loader does not answer for is left alone.
     pub fn prefetch(&self, ctx: &egui::Context, url: &str) -> bool {
+        if self
+            .inner
+            .media
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|job| {
+                job.fetch && job.url.as_ref() == url && job.file.is_none() && job.retry.is_none()
+            })
+        {
+            return false;
+        }
+        self.prefetch_unless_loaded(ctx, url)
+    }
+
+    fn prefetch_unless_loaded(&self, ctx: &egui::Context, url: &str) -> bool {
         if !is_art(url) {
             return false;
         }
@@ -354,6 +569,11 @@ impl ArtLoader {
         }
         drop(entries);
         let _ = std::fs::remove_file(self.inner.cache_path(url));
+        self.inner
+            .media
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take_if(|job| job.url.as_ref() == url);
     }
 
     /// The colours of `url`'s cover, as [`art_palette`] reads them. Bytes
@@ -397,10 +617,12 @@ impl ArtLoader {
             copy.painted = now;
             return false;
         }
+        let bytes = texture_bytes(width, height);
+        self.inner.charged.fetch_add(bytes, Ordering::Relaxed);
         textures.entry(url.to_string()).or_default().insert(
             uri.to_string(),
             PaintedCopy {
-                bytes: texture_bytes(width, height),
+                bytes,
                 painted: now,
             },
         );
@@ -440,7 +662,29 @@ impl ArtLoader {
             .is_some_and(|copies| !copies.is_empty())
     }
 
+    pub(crate) fn clear_in_background(
+        &self,
+        ctx: &egui::Context,
+    ) -> std::sync::mpsc::Receiver<std::io::Result<u64>> {
+        self.inner
+            .media
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        let (send, receive) = std::sync::mpsc::channel();
+        let art = self.clone();
+        let ctx = ctx.clone();
+        self.inner.runtime.spawn_blocking(move || {
+            if send.send(art.clear_disk_cache()).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+        receive
+    }
+
     pub fn clear_disk_cache(&self) -> std::io::Result<u64> {
+        #[cfg(test)]
+        DISK_CALLS.set(DISK_CALLS.get() + 1);
         let _clearing = self.inner.raster.begin_clear();
         let mut removed = 0;
         for entry in std::fs::read_dir(&self.inner.cache_dir)? {
@@ -456,7 +700,7 @@ impl ArtLoader {
 
 /// Takes out of `textures` the copies of a cover last painted more than
 /// [`SUPERSEDED`] before another copy of it, and answers their URIs. A cover
-/// with a single copy is left to the memory budget.
+/// with a single copy normally stays until the memory budget is reached.
 fn superseded(textures: &mut HashMap<String, HashMap<String, PaintedCopy>>) -> Vec<String> {
     let mut letting_go = Vec::new();
     for copies in textures.values_mut() {
@@ -474,7 +718,46 @@ fn superseded(textures: &mut HashMap<String, HashMap<String, PaintedCopy>>) -> V
             keep
         });
     }
+    // A rotating hero can leave several full-size textures under the
+    // general limit. Keep the last transition and all active copies. Use
+    // paint time, not wall time: a dormant window never loses its picture.
+    let large = |copy: &PaintedCopy| copy.bytes >= 1024 * 1024;
+    let latest = textures
+        .values()
+        .flat_map(|m| m.values())
+        .filter(|c| large(c))
+        .map(|c| c.painted)
+        .max();
+    if let Some(latest) = latest {
+        let cold =
+            |c: &PaintedCopy| large(c) && latest.saturating_duration_since(c.painted) >= SUPERSEDED;
+        let previous = textures
+            .values()
+            .flat_map(|m| m.values())
+            .filter(|c| cold(c))
+            .map(|c| c.painted)
+            .max();
+        if let Some(previous) = previous {
+            textures.retain(|_, copies| {
+                copies.retain(|uri, c| {
+                    if large(c) && c.painted < previous {
+                        letting_go.push(uri.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                !copies.is_empty()
+            });
+        }
+    }
     letting_go
+}
+
+fn background(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        !i.viewport().focused.unwrap_or(i.focused) || i.viewport().minimized == Some(true)
+    })
 }
 
 /// Of the scaled copies at `uris`, the smallest at least `pixels` wide, so
@@ -522,6 +805,14 @@ fn over_budget<T>(mut held: Vec<(T, Instant, usize)>, budget: usize) -> Vec<T> {
 }
 
 impl Inner {
+    fn media_written(&self, url: &str, file: &Path) {
+        let mut slot = self.media.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(job) = slot.as_mut().filter(|j| j.url.as_ref() == url) {
+            job.file = Some(file.to_owned());
+            job.retry = None;
+        }
+    }
+
     fn cache_path(&self, url: &str) -> PathBuf {
         let digest = Sha1::digest(url.as_bytes());
         let mut name = String::with_capacity(40);
@@ -547,19 +838,13 @@ impl Inner {
         if let Some(file) = crate::local_tags::art_path(url) {
             return self.read_local(url, file, path).await;
         }
-        let cached = tokio::task::spawn_blocking({
-            let path = path.clone();
-            move || {
-                let meta = std::fs::metadata(&path).ok()?;
-                if meta.len() > MAX_ART_BYTES as u64 {
-                    return None;
-                }
-                std::fs::read(path).ok()
-            }
-        })
-        .await
-        .ok()
-        .flatten();
+        let permit = self
+            .disk_slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|e| e.to_string())?;
+        let cached = DiskReads::read(&self.disk_reads, path.clone(), permit).await;
         let bytes: Arc<[u8]> = match cached {
             Some(bytes) if !bytes.is_empty() => Arc::from(bytes),
             _ => {
@@ -608,7 +893,7 @@ impl Inner {
     /// so a changed cover shows, and copied to the disk cache at `cache`
     /// for the desktop media controls, which want a picture file.
     async fn read_local(
-        &self,
+        self: &Arc<Self>,
         url: &str,
         file: PathBuf,
         cache: PathBuf,
@@ -627,10 +912,14 @@ impl Inner {
         };
         let bytes: Arc<[u8]> = Arc::from(picture);
         let payload = Arc::clone(&bytes);
+        let inner = self.clone();
+        let url = url.to_owned();
         self.runtime.spawn_blocking(move || {
             let temporary = cache.with_extension("part");
-            if std::fs::write(&temporary, &payload).is_ok() {
-                let _ = std::fs::rename(&temporary, &cache);
+            if std::fs::write(&temporary, &payload).is_ok()
+                && std::fs::rename(&temporary, &cache).is_ok()
+            {
+                inner.media_written(&url, &cache);
             }
         });
         Ok(bytes)
@@ -665,10 +954,11 @@ impl Inner {
         // Held through the insertion, so a discard cannot slip in between.
         let discards = self.discards.lock().unwrap_or_else(|p| p.into_inner());
         if discards.get(&url).copied().unwrap_or(0) == discarded {
-            self.entries
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(url, entry);
+            let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+            if let Entry::Ready { retained, .. } = &entry {
+                self.charged.fetch_add(*retained, Ordering::Relaxed);
+            }
+            entries.insert(url, entry);
         }
     }
 
@@ -713,10 +1003,13 @@ impl Inner {
     /// one that cannot replace the cache file, removes its own file.
     fn publish_cache(&self, url: &str, temporary: &Path, discarded: u64) {
         let discards = self.discards.lock().unwrap_or_else(|p| p.into_inner());
+        let path = self.cache_path(url);
         if discards.get(url).copied().unwrap_or(0) != discarded
-            || std::fs::rename(temporary, self.cache_path(url)).is_err()
+            || std::fs::rename(temporary, &path).is_err()
         {
             let _ = std::fs::remove_file(temporary);
+        } else {
+            self.media_written(url, &path);
         }
     }
 
@@ -908,7 +1201,7 @@ fn hue(rgb: [u8; 3]) -> f32 {
 /// colours, each weighed toward vivid mid-tones so black borders and white
 /// text lose, with the bucket's average colour.
 fn art_buckets(decoded: &image::DynamicImage) -> Option<Vec<(u64, [u8; 3])>> {
-    let small = decoded.thumbnail(48, 48).to_rgb8();
+    let small = scale_thumbnail(decoded, 48, 48).to_rgb8();
     let mut buckets: HashMap<(u8, u8, u8), (u64, [u64; 3])> = HashMap::new();
     for pixel in small.pixels() {
         let [r, g, b] = pixel.0;
@@ -984,14 +1277,11 @@ impl ArtLoader {
 /// more saturated, its greys drawn towards its strongest hue, and no part so
 /// bright that white words over it would be lost.
 fn liquid_picture(image: &image::DynamicImage) -> egui::ColorImage {
-    let small = image
-        .resize_exact(
-            LIQUID_SIDE,
-            LIQUID_SIDE,
-            image::imageops::FilterType::Triangle,
-        )
-        .blur(4.8)
-        .to_rgb8();
+    let small = scale_blur(
+        &scale_resize(image, LIQUID_SIDE, LIQUID_SIDE, ScaleKernel::Triangle),
+        4.8,
+    )
+    .to_rgb8();
     let luma = |[r, g, b]: [f32; 3]| 0.2126 * r + 0.7152 * g + 0.0722 * b;
     let mut pixels: Vec<[f32; 3]> = small
         .pixels()
@@ -1112,7 +1402,7 @@ type SoftenedResult = (String, Result<Option<egui::ColorImage>, String>);
 pub struct SoftenedCovers {
     textures: HashMap<String, SoftenedCover>,
     pending: HashSet<String>,
-    failed: HashSet<String>,
+    failed: HashMap<String, Instant>,
     /// Artwork that could not be read, and when to ask for it again.
     retry_at: HashMap<String, Instant>,
     ready_tx: std::sync::mpsc::Sender<SoftenedResult>,
@@ -1125,7 +1415,7 @@ impl Default for SoftenedCovers {
         Self {
             textures: HashMap::new(),
             pending: HashSet::new(),
-            failed: HashSet::new(),
+            failed: HashMap::new(),
             retry_at: HashMap::new(),
             ready_tx,
             ready_rx,
@@ -1134,14 +1424,39 @@ impl Default for SoftenedCovers {
 }
 
 impl SoftenedCovers {
+    /// Negative entries outlive the preview itself. Keep short network
+    /// backoffs separate so broken images cannot crowd them out.
+    fn remember_failure(entries: &mut HashMap<String, Instant>, uri: String, at: Instant) {
+        const URI_BUDGET: usize = 64 * 1024;
+        const MAX_FAILURES: usize = 256;
+        if uri.capacity() > URI_BUDGET {
+            return;
+        }
+        let mut bytes = uri.capacity() + entries.keys().map(String::capacity).sum::<usize>();
+        while entries.len() >= MAX_FAILURES || bytes > URI_BUDGET {
+            let Some(oldest) = entries
+                .iter()
+                .min_by_key(|(_, time)| **time)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            if let Some((key, _)) = entries.remove_entry(&oldest) {
+                bytes -= key.capacity();
+            }
+        }
+        entries.insert(uri, at);
+    }
+
     fn receive_ready(&mut self, ctx: &egui::Context) {
         while let Ok((ready_uri, result)) = self.ready_rx.try_recv() {
             self.pending.remove(&ready_uri);
             let image = match result {
                 Ok(image) => image,
                 Err(_) => {
-                    self.retry_at
-                        .insert(ready_uri, Instant::now() + SOFTENED_RETRY);
+                    let now = Instant::now();
+                    self.retry_at.retain(|_, deadline| *deadline > now);
+                    Self::remember_failure(&mut self.retry_at, ready_uri, now + SOFTENED_RETRY);
                     ctx.request_repaint_after(SOFTENED_RETRY);
                     continue;
                 }
@@ -1166,7 +1481,7 @@ impl SoftenedCovers {
                     },
                 );
             } else {
-                self.failed.insert(ready_uri);
+                Self::remember_failure(&mut self.failed, ready_uri, Instant::now());
             }
         }
     }
@@ -1184,7 +1499,7 @@ impl SoftenedCovers {
             cover.last_used = Instant::now();
             return Some(cover.texture.clone());
         }
-        if self.failed.contains(uri)
+        if self.failed.contains_key(uri)
             || self.pending.contains(uri)
             || self.pending.len() >= HELD_COVERS
             || self
@@ -1195,7 +1510,7 @@ impl SoftenedCovers {
             return None;
         }
         if !is_art(uri) {
-            self.failed.insert(uri.to_string());
+            Self::remember_failure(&mut self.failed, uri.to_owned(), Instant::now());
             return None;
         }
         // Read from the disk cache, or the network, rather than from egui's
@@ -1230,7 +1545,7 @@ impl SoftenedCovers {
 }
 
 fn blurred_image(image: &image::DynamicImage, sigma: f32) -> egui::ColorImage {
-    let image = image.thumbnail(256, 256).blur(sigma).to_rgba8();
+    let image = scale_blur(&scale_thumbnail(image, 256, 256), sigma).to_rgba8();
     egui::ColorImage::from_rgba_unmultiplied(
         [image.width() as usize, image.height() as usize],
         image.as_raw(),
@@ -1270,14 +1585,14 @@ fn scaled(image: &image::DynamicImage, pixels: u32) -> egui::ColorImage {
         let height = ((image.height() as f32 * scale).round() as u32).max(1);
         let intermediate;
         let image = if longer > pixels * 2 {
-            intermediate = image.thumbnail(width * 2, height * 2);
+            intermediate = scale_thumbnail(image, width * 2, height * 2);
             &intermediate
         } else {
             image
         };
         // Through DynamicImage, whose resize is compiled in the image crate
         // and so optimised even in a development build of this one.
-        resized = image.resize_exact(width, height, image::imageops::FilterType::Lanczos3);
+        resized = scale_resize(image, width, height, ScaleKernel::Lanczos3);
         &resized
     } else {
         image
@@ -1672,6 +1987,51 @@ mod tests {
         )
     }
 
+    #[test]
+    fn cold_cover_reads_share_a_bounded_set_of_workers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct CacheDir(PathBuf);
+        impl Drop for CacheDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = CacheDir(std::env::temp_dir().join(format!(
+            "rustifly-read-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        )));
+        let started = Arc::new(AtomicUsize::new(0));
+        let count = started.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+                // Simulate a burst while the first reads are still blocked.
+                std::thread::sleep(Duration::from_millis(40));
+            })
+            .build()
+            .unwrap();
+        let loader = artwork_test_loader(&runtime, dir.0.clone());
+        let mut jobs = tokio::task::JoinSet::new();
+        runtime.block_on(async {
+            for i in 0..32u8 {
+                let url = format!("https://example.invalid/{i}");
+                std::fs::write(loader.inner.cache_path(&url), [i]).unwrap();
+                let art = loader.clone();
+                jobs.spawn(async move {
+                    assert_eq!(art.fetch(&url).await.unwrap().as_ref(), &[i]);
+                });
+            }
+            while let Some(done) = jobs.join_next().await {
+                done.unwrap();
+            }
+        });
+        let total = started.load(Ordering::Relaxed);
+        eprintln!("blocking workers for 32 cold covers = {total}");
+        assert!(total <= 4, "{total} workers for a single burst");
+    }
+
     /// The temporary files cache writes left in `dir`.
     fn temporaries(dir: &std::path::Path) -> Vec<PathBuf> {
         std::fs::read_dir(dir)
@@ -1915,7 +2275,7 @@ mod tests {
             .unwrap();
         covers.receive_ready(&ctx);
         assert!(covers.pending.is_empty());
-        assert!(!covers.failed.contains("offline"));
+        assert!(!covers.failed.contains_key("offline"));
         assert!(covers.retry_at.contains_key("offline"));
     }
 
@@ -1954,7 +2314,28 @@ mod tests {
 
         assert!(covers.pending.is_empty());
         assert!(covers.textures.contains_key("ready"));
-        assert!(covers.failed.contains("broken"));
+        assert!(covers.failed.contains_key("broken"));
+    }
+
+    #[test]
+    fn softened_cover_failures_do_not_accumulate_across_page_changes() {
+        let ctx = egui::Context::default();
+        let mut covers = SoftenedCovers::default();
+        let tag = "x".repeat(1024);
+        for n in 0..512 {
+            let item = if n % 2 == 0 {
+                Ok(None)
+            } else {
+                Err("offline".to_owned())
+            };
+            covers.ready_tx.send((format!("{tag}{n}"), item)).unwrap();
+            covers.receive_ready(&ctx);
+        }
+        let count = covers.failed.len() + covers.retry_at.len();
+        eprintln!("retained cover failures = {count} of 512");
+        assert!(count <= 128);
+        assert!(covers.failed.contains_key(format!("{tag}510").as_str()));
+        assert!(covers.retry_at.contains_key(format!("{tag}511").as_str()));
     }
 
     #[test]
@@ -2575,6 +2956,51 @@ mod tests {
             .map(|copy| copy.bytes)
             .sum();
         encoded + textures
+    }
+
+    #[test]
+    fn budget_guard_reclaims_only_cold_full_size_copies() {
+        let runtime = artwork_test_runtime();
+        let loader = artwork_test_loader(&runtime, std::env::temp_dir());
+        for i in 0..5 {
+            let url = format!("https://example.invalid/{i}");
+            loader.note_texture(&url, &scaled_uri(&url, 640), 640, 640);
+            let mut textures = loader.inner.textures.lock().unwrap();
+            let copy = textures.get_mut(&url).unwrap().values_mut().next().unwrap();
+            copy.painted -= Duration::from_secs((4 - i) * 10);
+        }
+        loader.evict(&egui::Context::default());
+        let bytes = retained_total(&loader);
+        assert!(bytes <= texture_bytes(640, 640) * 2, "{bytes} bytes held");
+        assert!(loader.has_copy("https://example.invalid/4"));
+        assert!(loader.has_copy("https://example.invalid/3"));
+    }
+
+    #[test]
+    fn forgotten_sources_cannot_hide_scaled_textures_from_the_budget() {
+        let runtime = artwork_test_runtime();
+        // Only bookkeeping. No files are read, written or removed.
+        let loader = artwork_test_loader(&runtime, std::env::temp_dir());
+        for i in 0..40 {
+            let url = format!("https://example.invalid/{i}");
+            loader.inner.entries.lock().unwrap().insert(
+                url.clone(),
+                Entry::Ready {
+                    last_used: Instant::now(),
+                    retained: 0,
+                    bytes: None,
+                },
+            );
+            assert!(loader.note_texture(&url, &scaled_uri(&url, 640), 640, 640));
+            // egui forgets a source independently of its scaled URIs.
+            BytesLoader::forget(&loader, &url);
+        }
+        let before = retained_total(&loader);
+        assert!(before > HELD_BYTES);
+        loader.evict(&egui::Context::default());
+        let after = retained_total(&loader);
+        assert!(after <= HELD_BYTES, "{before} bytes before, {after} after");
+        assert!(loader.has_copy("https://example.invalid/39"));
     }
 
     #[test]

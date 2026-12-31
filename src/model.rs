@@ -23,6 +23,9 @@ pub type TableItem = (PlayableItem, Option<String>, Option<Adder>);
 /// sign-out, and `reset_data`. A generation token stops a recreated page
 /// from reusing a stale copy that still has the old revision number.
 pub struct TableRowsCache {
+    /// Account nested metadata when rows arrive, never scan a long list on
+    /// a cache hit. The vector capacities are counted separately below.
+    pub(crate) metadata_bytes: usize,
     pub generation: u64,
     pub items_revision: u64,
     pub user_names_revision: u64,
@@ -45,20 +48,23 @@ impl TableRowsCache {
             + self.playlist_positions.as_ref().map_or(0, |positions| {
                 positions.capacity() * std::mem::size_of::<usize>()
             })
-            + self.playlist_owner.as_ref().map_or(0, |(id, name)| {
-                id.as_ref().map_or(0, String::len) + name.len()
-            })
             + self
-                .items
-                .iter()
-                .map(|(item, added, by)| {
-                    playable_retained_bytes(item)
-                        + added.as_ref().map(String::len).unwrap_or(0)
-                        + by.as_ref().map_or(0, |adder| {
-                            adder.id.as_ref().map_or(0, String::len) + adder.name.len()
-                        })
-                })
-                .sum::<usize>()
+                .playlist_owner
+                .as_ref()
+                .map_or(0, |(id, name)| optional(id) + name.capacity())
+            + self.metadata_bytes
+    }
+
+    pub(crate) fn metadata_size(items: &[TableItem]) -> usize {
+        items
+            .iter()
+            .map(|(item, added, by)| {
+                playable_retained_bytes(item)
+                    + optional(added)
+                    + by.as_ref()
+                        .map_or(0, |adder| optional(&adder.id) + adder.name.capacity())
+            })
+            .sum::<usize>()
     }
 }
 
@@ -69,50 +75,181 @@ fn playable_retained_bytes(item: &PlayableItem) -> usize {
     }
 }
 
-fn artist_ref_retained_bytes(artist: &ArtistRef) -> usize {
-    artist.name.len()
-        + artist.id.as_ref().map(String::len).unwrap_or(0)
-        + artist.uri.as_ref().map(String::len).unwrap_or(0)
+/// Count payload capacity, including spare elements and nested collections.
+/// The containing row or map entry already accounts for the inline struct.
+fn optional(value: &Option<String>) -> usize {
+    value.as_ref().map_or(0, String::capacity)
 }
 
-fn image_retained_bytes(images: &[Image]) -> usize {
-    images.iter().map(|image| image.url.len()).sum()
+fn storage<T>(values: &Vec<T>, nested: impl Fn(&T) -> usize) -> usize {
+    values.capacity() * std::mem::size_of::<T>() + values.iter().map(nested).sum::<usize>()
+}
+
+fn artist_ref_retained_bytes(artist: &ArtistRef) -> usize {
+    artist.name.capacity() + optional(&artist.id) + optional(&artist.uri)
 }
 
 fn album_retained_bytes(album: &Album) -> usize {
-    album.id.len()
-        + album.name.len()
-        + album.uri.len()
-        + album.album_type.as_ref().map(String::len).unwrap_or(0)
-        + album.release_date.as_ref().map(String::len).unwrap_or(0)
-        + image_retained_bytes(&album.images)
-        + album
-            .artists
-            .iter()
-            .map(artist_ref_retained_bytes)
-            .sum::<usize>()
+    album.id.capacity()
+        + album.name.capacity()
+        + album.uri.capacity()
+        + optional(&album.album_type)
+        + optional(&album.album_group)
+        + optional(&album.release_date)
+        + optional(&album.label)
+        + optional(&album.external_urls.spotify)
+        + storage(&album.images, |image| image.url.capacity())
+        + storage(&album.artists, artist_ref_retained_bytes)
+        + storage(&album.genres, String::capacity)
+        + storage(&album.copyrights, |c| c.kind.capacity() + c.text.capacity())
+        + album.tracks.as_ref().map_or(0, |p| {
+            optional(&p.next) + storage(&p.items, track_retained_bytes)
+        })
 }
 
-fn track_retained_bytes(track: &Track) -> usize {
-    std::mem::size_of::<Track>()
-        + track.name.len()
-        + track.uri.len()
-        + track.id.as_ref().map(String::len).unwrap_or(0)
+pub(crate) fn track_retained_bytes(track: &Track) -> usize {
+    track.name.capacity()
+        + track.uri.capacity()
+        + optional(&track.id)
+        + optional(&track.external_urls.spotify)
+        + optional(&track.external_ids.isrc)
         + track
-            .artists
-            .iter()
-            .map(artist_ref_retained_bytes)
-            .sum::<usize>()
-        + track.album.as_ref().map(album_retained_bytes).unwrap_or(0)
+            .linked_from
+            .as_ref()
+            .map_or(0, |l| optional(&l.id) + l.uri.capacity())
+        + storage(&track.artists, artist_ref_retained_bytes)
+        + track.album.as_ref().map_or(0, album_retained_bytes)
 }
 
 fn episode_retained_bytes(episode: &Episode) -> usize {
-    std::mem::size_of::<Episode>()
-        + episode.id.len()
-        + episode.name.len()
-        + episode.uri.len()
-        + episode.description.len()
-        + image_retained_bytes(&episode.images)
+    episode.id.capacity()
+        + episode.name.capacity()
+        + episode.uri.capacity()
+        + episode.description.capacity()
+        + optional(&episode.release_date)
+        + optional(&episode.external_urls.spotify)
+        + storage(&episode.images, |image| image.url.capacity())
+        + episode.show.as_ref().map_or(0, show_bytes)
+}
+fn show_bytes(show: &Show) -> usize {
+    show.id.capacity()
+        + show.name.capacity()
+        + show.uri.capacity()
+        + show.publisher.capacity()
+        + show.description.capacity()
+        + optional(&show.external_urls.spotify)
+        + storage(&show.images, |image| image.url.capacity())
+        + show.episodes.as_ref().map_or(0, |p| {
+            optional(&p.next) + storage(&p.items, episode_retained_bytes)
+        })
+}
+/// Estimate owned allocations once at cache maintenance, including sparse
+/// windows and spare vector capacity. Never walk these rows during painting.
+pub(crate) trait CachedPage {
+    fn payload_bytes(&self) -> usize;
+}
+
+impl<T> PagedList<T> {
+    fn payload_bytes(&self, size: fn(&T) -> usize) -> usize {
+        storage(&self.items, size)
+            + optional(&self.error)
+            + self
+                .windows
+                .values()
+                .map(|w| storage(w, size))
+                .sum::<usize>()
+    }
+}
+
+fn playlist_row_bytes(row: &PlaylistItem) -> usize {
+    optional(&row.added_at)
+        + row.added_by.as_ref().map_or(0, |u| optional(&u.id))
+        + row.item.as_ref().map_or(0, playable_retained_bytes)
+        + row.track.as_ref().map_or(0, playable_retained_bytes)
+}
+
+impl CachedPage for PlaylistPage {
+    fn payload_bytes(&self) -> usize {
+        self.items.payload_bytes(playlist_row_bytes)
+            + self.filter.capacity()
+            + self
+                .contributors
+                .iter()
+                .chain(&self.local_additions)
+                .map(String::capacity)
+                .sum::<usize>()
+            + self.pending_cache.as_ref().map_or(0, |c| {
+                c.snapshot.capacity() + storage(&c.items, playlist_row_bytes)
+            })
+            + self.playlist.get().map_or(0, |p| {
+                p.name.capacity()
+                    + p.id.capacity()
+                    + p.uri.capacity()
+                    + optional(&p.description)
+                    + optional(&p.owner.id)
+                    + optional(&p.owner.display_name)
+                    + optional(&p.owner.uri)
+                    + optional(&p.snapshot_id)
+                    + optional(&p.external_urls.spotify)
+                    + storage(&p.images, |i| i.url.capacity())
+                    + storage(&p.blend_members, |m| {
+                        m.id.capacity() + optional(&m.name) + optional(&m.image)
+                    })
+            })
+    }
+}
+
+impl CachedPage for AlbumPage {
+    fn payload_bytes(&self) -> usize {
+        self.tracks.payload_bytes(track_retained_bytes)
+            + self.album.get().map_or(0, album_retained_bytes)
+            + self.prerelease.as_ref().map_or(0, |p| {
+                p.uri.capacity()
+                    + album_retained_bytes(&p.album)
+                    + storage(&p.tracks, |t| t.as_ref().map_or(0, track_retained_bytes))
+            })
+    }
+}
+
+fn artist_bytes(a: &Artist) -> usize {
+    a.name.capacity()
+        + a.id.capacity()
+        + a.uri.capacity()
+        + optional(&a.external_urls.spotify)
+        + storage(&a.images, |i| i.url.capacity())
+        + storage(&a.genres, String::capacity)
+}
+
+impl CachedPage for ArtistPage {
+    fn payload_bytes(&self) -> usize {
+        self.artist.get().map_or(0, artist_bytes)
+            + self.related.get().map_or(0, |a| storage(a, artist_bytes))
+            + self
+                .top_tracks
+                .get()
+                .map_or(0, |t| storage(t, track_retained_bytes))
+            + self
+                .albums
+                .iter()
+                .map(|(key, list)| key.capacity() + list.payload_bytes(album_retained_bytes))
+                .sum::<usize>()
+    }
+}
+
+impl CachedPage for RadioPage {
+    fn payload_bytes(&self) -> usize {
+        self.songs
+            .get()
+            .map_or(0, |t| storage(t, track_retained_bytes))
+            + storage(&self.images, |i| i.url.capacity())
+            + optional(&self.name)
+    }
+}
+
+impl CachedPage for ShowPage {
+    fn payload_bytes(&self) -> usize {
+        self.episodes.payload_bytes(episode_retained_bytes) + self.show.get().map_or(0, show_bytes)
+    }
 }
 
 /// Every screen the central panel can show.
@@ -787,6 +924,8 @@ impl TopPeriod {
 
 #[derive(Default)]
 pub struct HomeData {
+    pub cached_at: u64,
+    pub mixes_denied: bool,
     pub recently_played: Loadable<Vec<PlayHistory>>,
     pub top_artists: Loadable<Vec<Artist>>,
     /// Active period selected for top songs.
@@ -875,6 +1014,7 @@ pub enum BackgroundActivity {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct HomeSnapshot {
+    pub cached_at: u64,
     /// `None` for a shelf Spotify had not answered for, so it loads again
     /// at the next start instead of showing as empty.
     pub recently_played: Option<Vec<PlayHistory>>,
@@ -1597,6 +1737,9 @@ pub enum Action {
     ToggleDevicesPopup,
     /// Ask GitHub for the latest release and report the result to the user.
     CheckForUpdates,
+    PreparePrevious,
+    CancelPrevious,
+    InstallPrevious,
     ShowUpdate,
     DownloadUpdate,
     InstallUpdate,

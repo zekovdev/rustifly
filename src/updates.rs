@@ -32,6 +32,90 @@ use std::sync::Mutex;
 /// The version this build is.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub enum Previous {
+    Idle,
+    Fetching,
+    Unavailable,
+    Failed,
+    Ready(Box<Prepared>),
+    Installing,
+}
+
+impl Previous {
+    pub fn busy(&self) -> bool {
+        matches!(self, Self::Fetching | Self::Ready(_) | Self::Installing)
+    }
+}
+
+/// A configuration value cannot select a URL, a newer package or a prerelease.
+pub fn previous_version(recorded: Option<&str>) -> Option<&str> {
+    fn numeric(input: &str) -> Option<[u32; 3]> {
+        if input.len() > 32 {
+            return None;
+        }
+        let mut parts = input.split('.');
+        let mut digits = [0; 3];
+        for digit in &mut digits {
+            let part = parts.next()?;
+            if !part.bytes().all(|b| b.is_ascii_digit())
+                || (part.len() > 1 && part.starts_with('0'))
+            {
+                return None;
+            }
+            *digit = part.parse().ok()?;
+        }
+        parts.next().is_none().then_some(digits)
+    }
+    let recorded = recorded?;
+    (numeric(recorded)? < numeric(VERSION)?).then_some(recorded)
+}
+
+/// Only a published, installable package signed by the configured publisher
+/// can reach the confirmation button. No second update source or loose files.
+pub fn prepare_previous(updater: &Updater, version: &str) -> anyhow::Result<Option<Box<Prepared>>> {
+    if previous_version(Some(version)).is_none() {
+        return Ok(None);
+    }
+    let Some(release) = updater
+        .releases()?
+        .into_iter()
+        .find(|r| r.version == version)
+    else {
+        return Ok(None);
+    };
+    if support(updater, &release)?.is_err() {
+        return Ok(None);
+    }
+    let prepared = updater.download(&release, |_, _| {})?;
+    anyhow::ensure!(prepared.version() == version, "unexpected package version");
+    Ok(Some(Box::new(prepared)))
+}
+
+#[test]
+fn previous_package_accepts_only_an_exact_prior_stable_version() {
+    assert_eq!(previous_version(Some("0.0.1")), Some("0.0.1"));
+    for input in [
+        VERSION,
+        "999.0.0",
+        "0.0",
+        "0.0.1.0",
+        "0.0.1+test",
+        "0.0.01",
+        "0.0.1/download",
+        "0.+0.1",
+        "0.0.1-beta",
+        "",
+    ] {
+        assert_eq!(previous_version(Some(input)), None, "{input}");
+    }
+    assert!(
+        prepare_previous(&Updater::new(CONFIG, NoNetwork), VERSION)
+            .unwrap()
+            .is_none()
+    );
+    assert!(prepare_previous(&Updater::new(CONFIG, NoNetwork), "0.0.1").is_err());
+}
+
 /// Where the release files are.
 const DOWNLOADS: &str = "https://github.com/zekovdev/rustifly/releases/download";
 

@@ -210,6 +210,17 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     }
                 }
             }
+            let later = if locale == Locale::German {
+                "Beim nächsten Start erinnern"
+            } else {
+                "Remind me next launch"
+            };
+            if matches!(app.update_download, DownloadState::Idle)
+                && theme::tab_button(ui, None, later, false).clicked()
+            {
+                app.snoozed_release = Some(release.version.clone());
+                close = true;
+            }
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

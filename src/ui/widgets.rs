@@ -391,7 +391,7 @@ fn paint_cover_url(
 
 /// The copy of `url`'s artwork for a cover `size` points wide, asking for
 /// it to be fetched and made when egui has none yet.
-fn cover_copy(
+pub(super) fn cover_copy(
     ui: &Ui,
     url: &str,
     size: Vec2,
@@ -2406,6 +2406,29 @@ pub(crate) fn row_widget_info(ui: &Ui, app: &App, row: &TrackRow<'_>, response: 
             row.picked,
             row_label(app.locale, row.item),
         )
+    });
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        let de = app.locale == crate::i18n::Locale::German;
+        if matches!(row.context, RowContext::Queue) {
+            let pos = row.index + 1;
+            let total = app.queue.get().map_or(0, |q| q.queue.len());
+            node.set_description(if de {
+                format!("Warteschlange, {pos} von {total}")
+            } else {
+                format!("Queue, {pos} of {total}")
+            });
+        } else if app
+            .current_track_uri()
+            .is_some_and(|uri| uri == row.item.uri())
+            && app.row_is_played_copy(row.context, row.index, row.item.uri())
+        {
+            node.set_description(match (de, app.believed_playing()) {
+                (true, true) => "Wird abgespielt",
+                (true, false) => "Pausiert",
+                (false, true) => "Now playing",
+                (false, false) => "Paused",
+            });
+        }
     });
 }
 

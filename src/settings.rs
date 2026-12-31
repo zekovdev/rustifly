@@ -308,6 +308,8 @@ pub struct Settings {
     pub middle_click_autoscroll: bool,
     pub search_history: Vec<String>,
     pub show_shortcut_hints: bool,
+    /// Optional local F-key aliases. Platform shortcuts always remain available.
+    pub command_keys: [u8; 7],
     /// An optional personal Spotify Web API application id. The shared
     /// application remains active for coverage when this is present.
     pub web_client_id: Option<String>,
@@ -330,6 +332,12 @@ pub struct Settings {
     pub mac_show_in_dock: bool,
     /// Ask GitHub once a day whether a newer release exists.
     pub check_for_updates: bool,
+    /// Informational only. A fresh check must still authorize any download.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_update_result: Option<(i64, Option<String>)>,
+    /// Last version replaced here. Never use this field as a download URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_version: Option<String>,
     /// A newer release on the same major version downloads in the
     /// background and installs at the next start (fastframe-update's
     /// `policy`). Replaces `download_updates_automatically`, which only
@@ -459,6 +467,7 @@ impl Default for Settings {
             middle_click_autoscroll: false,
             search_history: Vec::new(),
             show_shortcut_hints: true,
+            command_keys: [0; 7],
             web_client_id: None,
             personal_app_nudge_at: None,
             personal_app_intro_seen: false,
@@ -468,6 +477,8 @@ impl Default for Settings {
             tray_icon: TrayIcon::Colour,
             mac_show_in_dock: true,
             check_for_updates: true,
+            last_update_result: None,
+            previous_version: None,
             update_automatically: true,
             newest_run: None,
             pinned_contexts: Vec::new(),

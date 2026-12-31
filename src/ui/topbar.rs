@@ -291,7 +291,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.add_space(8.0);
 
             // Measure the update before the search field takes its share.
-            let update = app.update.clone();
+            let update = app.update.clone().filter(|release| {
+                app.snoozed_release.as_ref() != Some(&release.version)
+                    || matches!(
+                        app.update_download,
+                        crate::updates::DownloadState::Downloading { .. }
+                            | crate::updates::DownloadState::Ready(_)
+                            | crate::updates::DownloadState::Failed(_)
+                    )
+            });
             let update_galley = update.as_ref().map(|update| {
                 let label = match &app.update_download {
                     crate::updates::DownloadState::Ready(_) => {

@@ -80,7 +80,13 @@ fn no_file_carries_the_old_name() {
                 .unwrap()
                 .to_string_lossy()
                 .into_owned();
-            let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).to_lowercase();
+            let mut text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).to_lowercase();
+            // CPython embeds the absolute checkout path in co_filename. A
+            // parent directory can contain a competitor's name. Keep checking
+            // the relative filename and the rest of the bytecode as usual.
+            if path.extension().is_some_and(|ext| ext == "pyc") && dir.ends_with("__pycache__") {
+                text = text.replace(&root.to_string_lossy().to_lowercase(), "");
+            }
             let filename = relative.to_lowercase().replace('\\', "/");
             let mut in_benchmark = matches!(
                 filename.as_str(),

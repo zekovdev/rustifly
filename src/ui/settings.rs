@@ -239,7 +239,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         palette.text,
     );
     ui.add_space(if short { 4.0 } else { 10.0 });
-    #[cfg(feature = "demo")]
+    #[cfg(any(test, feature = "demo"))]
     if let Some(filter) = app.demo_settings_filter.take() {
         ui.data_mut(|data| data.insert_temp(egui::Id::unique(SETTINGS_FILTER_ID), filter));
     }
@@ -482,6 +482,47 @@ fn areas(
 }
 
 /// The settings themselves: those of `area`, or every one that matches.
+/// Only list preferences whose reset is safe while a track is playing.
+/// This allowlist deliberately excludes accounts, paths and library data.
+fn changed_preferences(app: &mut App, ui: &mut egui::Ui, playback_dirty: &mut bool) -> bool {
+    let de = app.locale == crate::i18n::Locale::German;
+    let defaults = crate::settings::Settings::default();
+    let mut any = false;
+    let mut dirty = false;
+    macro_rules! group{
+        ($area:ident,$restart:expr,$($key:ident=>$name:literal),+)=>{{
+            let mut rows=Vec::new();
+            $(if app.settings.$key!=defaults.$key{
+                let state=match (de,app.settings.$key){(true,true)=>"An",(true,false)=>"Aus",(false,true)=>"On",(false,false)=>"Off"};
+                rows.push(format!("{} · {state}",gettext(app.locale,$name)));
+            })+
+            if !rows.is_empty(){
+                any=true;
+                ui.push_id(stringify!($area),|ui|{
+                    ui.strong(Area::$area.label(app.locale).as_ref());
+                    for line in rows{ui.label(line);}
+                    if theme::tab_button(ui,None,if de{"Angezeigte Werte zurücksetzen"}else{"Reset listed settings"},false).clicked(){
+                        $(app.settings.$key=defaults.$key;)+
+                        dirty=true;
+                        *playback_dirty|=$restart;
+                    }
+                });
+            }
+        }};
+    }
+    group!(Playback,true,normalisation=>"Normalize volume",autoplay=>"Autoplay",gapless=>"Gapless playback",sleep_fade=>"Fade out",keep_playing_in_background=>"Keep playing in the background");
+    group!(Appearance,false,accent_from_art=>"Colour from album art",reduced_motion=>"Reduce motion",lyrics_visualizer=>"Visualizer",sidebar_compact=>"Compact sidebar",tracklist_compact=>"Compact track list",middle_click_autoscroll=>"Middle-click scrolling",show_shortcut_hints=>"Show keyboard shortcuts");
+    group!(About,false,check_for_updates=>"Check for updates");
+    if !any {
+        ui.label(if de {
+            "Alle aufgeführten Optionen haben ihre Standardwerte."
+        } else {
+            "Listed options use their defaults."
+        });
+    }
+    dirty
+}
+
 fn sections(app: &mut App, ui: &mut egui::Ui, filter: &str, area: Option<Area>) {
     let palette = app.palette;
     let locale = app.locale;
@@ -497,6 +538,27 @@ fn sections(app: &mut App, ui: &mut egui::Ui, filter: &str, area: Option<Area>) 
         .unwrap_or(false);
     let mut changed = false;
     let mut any_visible = false;
+    let de = locale == crate::i18n::Locale::German;
+    let changes = if de {
+        "Geänderte Einstellungen"
+    } else {
+        "Changed settings"
+    };
+    let keys = if de {
+        "Tastenkürzel"
+    } else {
+        "Keyboard shortcuts"
+    };
+    if changes.to_lowercase().contains(&needle) {
+        ui.collapsing(changes, |ui| {
+            changed |= changed_preferences(app, ui, &mut playback_dirty)
+        });
+        any_visible = true;
+    }
+    if (within(Area::Appearance) || !needle.is_empty()) && keys.to_lowercase().contains(&needle) {
+        ui.collapsing(keys, |ui| super::keys::bindings(app, ui));
+        any_visible = true;
+    }
     let soloist = gettext(locale, "Spotify Soloist");
     let soloist_rows = super::soloist::rows(app);
     let soloist_keywords = row_matches(
@@ -1775,6 +1837,7 @@ fn sections(app: &mut App, ui: &mut egui::Ui, filter: &str, area: Option<Area>) 
     ];
     if within(Area::Storage) && section_matches(&needle, &storage, &storage_rows) {
         any_visible = true;
+        app.finish_art_clear();
         app.storage_usage.update(&app.dirs, ui.ctx());
         for (row, size) in storage_rows.iter_mut().zip(app.storage_usage.sizes) {
             let size = match size {
@@ -1924,6 +1987,18 @@ fn sections(app: &mut App, ui: &mut egui::Ui, filter: &str, area: Option<Area>) 
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+                if let Some(release) = &app.update
+                    && theme::soft_button(
+                        ui,
+                        &palette,
+                        Some(Icon::Info),
+                        &format!("Rustifly {}", release.version),
+                        false,
+                    )
+                    .clicked()
+                {
+                    app.actions.push(Action::ShowUpdate);
+                }
                 let check_label = if app.update_checking {
                     &checking
                 } else {
@@ -1965,6 +2040,89 @@ fn sections(app: &mut App, ui: &mut egui::Ui, filter: &str, area: Option<Area>) 
                     app.actions.push(Action::OpenUrl(FASTFRAME_URL.to_owned()));
                 }
             });
+            let german = locale == crate::i18n::Locale::German;
+            if let Some((timestamp, version)) = &app.settings.last_update_result
+                && let Ok(time) = jiff::Timestamp::from_second(*timestamp)
+            {
+                let label = if german {
+                    "Zuletzt geprüft"
+                } else {
+                    "Last checked"
+                };
+                let status =
+                    version
+                        .as_deref()
+                        .unwrap_or(if german { "Aktuell" } else { "Up to date" });
+                theme::text(
+                    ui,
+                    format!(
+                        "{label} · {} UTC · {status}",
+                        time.strftime("%Y-%m-%d %H:%M")
+                    ),
+                    theme::regular(13.0),
+                    palette.secondary,
+                );
+            }
+            if let Some(version) =
+                crate::updates::previous_version(app.settings.previous_version.as_deref())
+            {
+                use crate::updates::Previous;
+                let can_prepare = app.can_prepare_previous();
+                let local = |de: &'static str, en: &'static str| if german { de } else { en };
+                ui.horizontal_wrapped(|ui| {
+                    let status = match app.previous {
+                        Previous::Fetching => local(
+                            "Paket wird geladen und geprüft",
+                            "Downloading and verifying package",
+                        ),
+                        Previous::Unavailable => local(
+                            "Kein passendes Paket verfügbar",
+                            "No compatible package available",
+                        ),
+                        Previous::Failed => {
+                            local("Wiederherstellung fehlgeschlagen", "Restore failed")
+                        }
+                        Previous::Ready(_) => local("Signatur geprüft", "Signature verified"),
+                        Previous::Installing => local("Wird wiederhergestellt", "Restoring"),
+                        Previous::Idle => local("Vorher installiert", "Previously installed"),
+                    };
+                    theme::text(
+                        ui,
+                        format!("Rustifly {version} · {status}"),
+                        theme::regular(13.0),
+                        palette.secondary,
+                    );
+                    if can_prepare
+                        && theme::soft_button(
+                            ui,
+                            &palette,
+                            Some(Icon::Refresh),
+                            local("Vorversion laden", "Get previous version"),
+                            false,
+                        )
+                        .clicked()
+                    {
+                        app.actions.push(Action::PreparePrevious);
+                    }
+                    if matches!(app.previous, Previous::Ready(_)) {
+                        if theme::pill_button(
+                            ui,
+                            &palette,
+                            &format!("{} {version}", local("Neu starten mit", "Restart with")),
+                            true,
+                        )
+                        .clicked()
+                        {
+                            app.actions.push(Action::InstallPrevious);
+                        }
+                        if theme::tab_button(ui, None, local("Abbrechen", "Cancel"), false)
+                            .clicked()
+                        {
+                            app.actions.push(Action::CancelPrevious);
+                        }
+                    }
+                });
+            }
             ui.add_space(14.0);
             if widgets::credit(ui, &palette, locale) {
                 app.actions

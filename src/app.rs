@@ -677,10 +677,120 @@ struct ArtistMetadataRead {
     has_counts: bool,
 }
 
+/// Frames painted closer together than this are a burst (scrolling, an
+/// animation, a drag) rather than the window's resting pace.
+const ACCESSIBILITY_FAST: f64 = 0.013;
+/// How often a burst hands a fresh accessibility tree to the platform.
+const ACCESSIBILITY_PACE: f64 = 0.050;
+
+/// Keeps the accessibility tree out of every frame of a fast repaint burst.
+///
+/// egui builds the whole tree for every painted frame and the platform
+/// adapter diffs every node and walks its ancestors. While a scrolled page
+/// repaints at display rate, that costs several times more than drawing the
+/// frame itself, yet nothing reads it that often. A burst therefore hands
+/// over a tree every [`ACCESSIBILITY_PACE`]. The frame that carried a tree
+/// skips the next pass without asking for a wake, so a window that comes to
+/// rest stays at rest; a skipped frame wakes the window only when the tree is
+/// due. Slow frames, which are most of them, keep their tree every time.
+/// Times are the frame clock of `egui`, in seconds, so the decision is the
+/// same wherever the frames come from.
+struct AccessibilityPace {
+    painted_at: Option<f64>,
+    /// When the last pass that collected a tree ran.
+    tree_at: Option<f64>,
+    /// Whether the pass after this one collects a tree.
+    next_collects: bool,
+    /// The decision for the frame at `painted_at`; its further passes, which
+    /// repeat the frame clock, take it again.
+    last: AccessibilityStep,
+}
+
+impl Default for AccessibilityPace {
+    fn default() -> Self {
+        Self {
+            painted_at: None,
+            tree_at: None,
+            next_collects: true,
+            last: AccessibilityStep::Collect,
+        }
+    }
+}
+
+/// What to tell `egui` for the next pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AccessibilityStep {
+    /// Collect a tree; the window paints the next frame on its own.
+    Collect,
+    /// Collect a tree and ask for the one frame that can build it.
+    CollectAndRepaint,
+    /// No tree; wake the window when the tree is due.
+    Skip(Duration),
+    /// No tree and no wake: this frame just handed one over, so the window
+    /// may rest or keep painting for its own reasons.
+    SkipQuiet,
+}
+
+impl AccessibilityPace {
+    /// Takes the frame clock of this painted frame and decides the next pass.
+    fn step(&mut self, now: f64) -> AccessibilityStep {
+        if self.painted_at == Some(now) {
+            return self.last;
+        }
+        self.last = self.decide(now);
+        self.last
+    }
+
+    fn decide(&mut self, now: f64) -> AccessibilityStep {
+        // The pass now running collects a tree when the last decision asked
+        // for one; the tree carries this frame's time.
+        let current = self.next_collects;
+        if current {
+            self.tree_at = Some(now);
+        }
+        // A clock that went backwards (a new run of the same window in a
+        // test) starts over as a resting frame.
+        let gap = self.painted_at.map_or(f64::INFINITY, |last| now - last);
+        let burst = (0.0..ACCESSIBILITY_FAST).contains(&gap);
+        self.painted_at = Some(now);
+        if !burst {
+            self.next_collects = true;
+            return if current {
+                AccessibilityStep::Collect
+            } else {
+                // This pass was skipped: the tree asked for now needs one
+                // more frame to be built.
+                AccessibilityStep::CollectAndRepaint
+            };
+        }
+        if current {
+            // The tree is as fresh as this frame; let the next pass skip
+            // without a wake so the window can come to rest.
+            self.next_collects = false;
+            return AccessibilityStep::SkipQuiet;
+        }
+        // Hand over a tree when the next frame is due for one. The frame that
+        // builds it is asked for, because the burst may end with this one.
+        let next = now + gap;
+        let due = self
+            .tree_at
+            .is_none_or(|at| next - at >= ACCESSIBILITY_PACE - 1e-9 || next < at);
+        if due {
+            self.next_collects = true;
+            return AccessibilityStep::CollectAndRepaint;
+        }
+        self.next_collects = false;
+        let wait = (self.tree_at.unwrap_or(now) + ACCESSIBILITY_PACE - now)
+            .clamp(0.001, ACCESSIBILITY_PACE);
+        AccessibilityStep::Skip(Duration::from_secs_f64(wait))
+    }
+}
+
 pub struct App {
     pub dirs: AppDirs,
     pub(crate) storage_usage: crate::storage::Usage,
     pub(crate) clearing_audio_cache: bool,
+    clearing_art: Option<std::sync::mpsc::Receiver<std::io::Result<u64>>>,
     pub settings: Settings,
     /// Proxy policy actually handed to network workers. Manual form edits are
     /// drafts until Apply (or Sign in), so unrelated downloads and engine
@@ -968,6 +1078,7 @@ pub struct App {
     dj_stations: Vec<String>,
     /// Recent DJ tracks restored with the session and cleared on sign-out.
     pub(crate) dj_heard: Vec<String>,
+    pub(crate) dj_recordings: Vec<(String, String)>,
     pub(crate) dj_profile: crate::mix::Profile,
     pub(crate) studio: crate::studio::Studio,
     pub(crate) studio_session: crate::studio::Session,
@@ -1149,6 +1260,9 @@ pub struct App {
     menu_picks: Vec<crate::mac_menu::MenuCommand>,
     /// Playback snapshot for the current frame, built once per redraw.
     frame_now: Option<NowPlaying>,
+    /// How often a fresh accessibility tree goes to the platform while the
+    /// window repaints faster than any assistive technology reads it.
+    accessibility: AccessibilityPace,
     pub(crate) sleep_timer: Option<SleepTimer>,
     pub sign_in_url: Option<String>,
     /// The verified personal Web API application, when acceleration is ready.
@@ -1338,6 +1452,9 @@ pub struct App {
     last_update_check: Option<Instant>,
     pub update_checking: bool,
     pub show_update: bool,
+    pub(crate) snoozed_release: Option<String>,
+    pub(crate) preview_skin: Option<crate::skin::Skin>,
+    pub previous: crate::updates::Previous,
     pub update_download: crate::updates::DownloadState,
     pub update_source: crate::updates::Source,
     /// Whether this copy can install [`App::update`], from the check that
@@ -1349,8 +1466,9 @@ pub struct App {
     /// The sound played here, for the equalizer's live picture.
     pub tap: std::sync::Arc<crate::sound::AudioTap>,
     pub eq: crate::eq::SharedEq,
+    pub(crate) comparing: Option<(String, Instant, crate::eq::EqSettings)>,
     /// What the demo types in the Settings filter.
-    #[cfg(feature = "demo")]
+    #[cfg(any(test, feature = "demo"))]
     pub demo_settings_filter: Option<String>,
     /// The window's pixels per point when it last drew, so artwork chosen
     /// away from the drawing code fits the display it lands on.
@@ -1699,6 +1817,7 @@ impl App {
             custom_themes: theme::Catalog::default(),
             storage_usage: crate::storage::Usage::default(),
             clearing_audio_cache: false,
+            clearing_art: None,
             dirs,
             native_format: settings.native_format(),
             hybrid: hybrid::Route::Soloist,
@@ -1806,6 +1925,7 @@ impl App {
             device_history: session.device_history.clone(),
             account_language: session.account_language.clone(),
             dj_heard: session.dj_heard.clone(),
+            dj_recordings: Vec::new(),
             dj_profile: session.dj_profile.clone(),
             studio: session.studio.clone(),
             studio_session: Default::default(),
@@ -1971,6 +2091,7 @@ impl App {
             #[cfg(test)]
             menu_picks: Vec::new(),
             frame_now: None,
+            accessibility: AccessibilityPace::default(),
             sleep_timer: None,
             sign_in_url: None,
             web_app: None,
@@ -2071,15 +2192,19 @@ impl App {
             last_update_check: None,
             update_checking: false,
             show_update: false,
+            snoozed_release: None,
+            preview_skin: None,
             update_download: crate::updates::DownloadState::Idle,
             update_source: crate::updates::Source::default(),
             update_support: None,
             update_restart_arguments: Vec::new(),
             update_receipt: None,
+            previous: crate::updates::Previous::Idle,
             held_update: None,
             tap,
             eq,
-            #[cfg(feature = "demo")]
+            comparing: None,
+            #[cfg(any(test, feature = "demo"))]
             demo_settings_filter: None,
             pixels_per_point: 1.0,
         };
@@ -3364,7 +3489,7 @@ impl App {
 
     /// Puts the demo in the state of a restored song that is playing while
     /// another play waits for the engine, for the player bar's capture.
-    #[cfg(feature = "demo")]
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_hold_play(&mut self) {
         let uri = self
             .now_playing()
@@ -4035,6 +4160,31 @@ impl App {
                         Err(error) => crate::updates::DownloadState::Failed(error),
                     };
                 }
+                Event::PreviousPrepared(result) => {
+                    use crate::updates::Previous;
+                    if matches!(self.previous, Previous::Fetching) {
+                        self.previous = match result {
+                            Ok(Some(package))
+                                if crate::updates::previous_version(
+                                    self.settings.previous_version.as_deref(),
+                                ) == Some(package.version()) =>
+                            {
+                                Previous::Ready(package)
+                            }
+                            Ok(None) => Previous::Unavailable,
+                            _ => Previous::Failed,
+                        };
+                    }
+                }
+                Event::UpdateInstalling(result)
+                    if matches!(self.previous, crate::updates::Previous::Installing) =>
+                {
+                    if result.is_ok() {
+                        self.actions.push(Action::Quit);
+                    } else {
+                        self.previous = crate::updates::Previous::Failed;
+                    }
+                }
                 Event::UpdateInstalling(result) => match result {
                     Ok(()) => self.actions.push(Action::Quit),
                     Err(error) => {
@@ -4043,9 +4193,21 @@ impl App {
                 },
                 Event::UpdateChecked { manual, result } => {
                     self.update_checking = false;
+                    if let Ok(found) = &result {
+                        let version = found.as_ref().map(|r| r.version.clone());
+                        if manual || self.snoozed_release != version {
+                            self.snoozed_release = None;
+                        }
+                        self.settings.last_update_result =
+                            Some((jiff::Timestamp::now().as_second(), version));
+                        self.mark_settings_dirty();
+                    }
                     match result {
                         Ok(Some(notice)) => {
-                            if manual || self.update.as_ref() != Some(&notice) {
+                            if manual
+                                || (self.update.as_ref() != Some(&notice)
+                                    && self.snoozed_release.as_ref() != Some(&notice.version))
+                            {
                                 self.toast(
                                     // Translators: {version} is a version number such as 1.4.0.
                                     gettext(self.locale, "Rustifly {version} is available")
@@ -4429,6 +4591,7 @@ impl App {
                 self.account_language = None;
                 self.locale = self.settings.language.resolve(None);
                 self.dj_heard.clear();
+                self.dj_recordings.clear();
                 self.dj_profile = Default::default();
                 self.studio = Default::default();
                 self.studio_session = Default::default();
@@ -4939,15 +5102,41 @@ impl App {
     /// Drop table-row caches whose pages are gone, and cap what remains.
     pub fn retain_table_rows(&mut self, current: &Page) {
         const MAX_TABLE_ROW_CACHES: usize = 2;
-        self.table_rows.retain(|page, _| {
-            page == current
-                || match page {
-                    Page::Playlist(id) => self.playlist_pages.contains_key(id),
-                    Page::Album(id) => self.album_pages.contains_key(id),
-                    Page::LikedSongs | Page::TopSongs | Page::NewReleases => true,
-                    _ => false,
-                }
+        const INACTIVE_ROWS_BYTES: usize = 8 * 1024 * 1024;
+        // The visible rows are live data. Only limit rebuildable snapshots.
+        // Prefer the previous page when two inactive snapshots compete.
+        let mut inactive = 0;
+        self.table_rows.retain(|page, rows| {
+            if page == current {
+                return true;
+            }
+            let present = match page {
+                Page::Playlist(id) => self.playlist_pages.contains_key(id),
+                Page::Album(id) => self.album_pages.contains_key(id),
+                Page::LikedSongs | Page::TopSongs | Page::NewReleases => true,
+                _ => false,
+            };
+            let bytes = rows.retained_bytes();
+            if !present || bytes > INACTIVE_ROWS_BYTES {
+                return false;
+            }
+            inactive += bytes;
+            true
         });
+        if inactive > INACTIVE_ROWS_BYTES {
+            let previous = self
+                .history_index
+                .checked_sub(1)
+                .and_then(|i| self.history.get(i));
+            let keep = self
+                .table_rows
+                .keys()
+                .filter(|page| *page != current)
+                .max_by_key(|page| (Some(*page) == previous, self.page_used.get(*page)))
+                .cloned();
+            self.table_rows
+                .retain(|page, _| page == current || Some(page) == keep.as_ref());
+        }
         if self.table_rows.len() <= MAX_TABLE_ROW_CACHES {
             return;
         }
@@ -5690,6 +5879,20 @@ impl App {
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
+        if !matches!(self.page(), Page::Settings) {
+            self.preview_skin = None;
+        }
+        if let Some((device, until, original)) = &self.comparing {
+            if Instant::now() >= *until
+                || !matches!(self.page(), Page::Settings)
+                || self.audio_profile_id().as_ref() != Some(device)
+                || self.output_eq() != *original
+            {
+                self.end_comparison();
+            } else {
+                ctx.request_repaint_after(until.saturating_duration_since(Instant::now()));
+            }
+        }
         self.tick_sleep_timer(Instant::now());
         if self.tap.sleep_gain() < 1.0 {
             ctx.request_repaint_after(Duration::from_millis(40));
@@ -5778,6 +5981,7 @@ impl App {
         if !self.downloads_wait()
             && self.update_offer() == Some(crate::updates::Offer::Automatic)
             && matches!(self.update_download, crate::updates::DownloadState::Idle)
+            && !self.previous.busy()
             && let Some(step) = self.held_update.take()
         {
             self.take_update_step(step);
@@ -5951,6 +6155,7 @@ impl App {
             self.backend.art().evict(ctx);
             self.evict_stale_pages();
         } else {
+            self.backend.art().check_pressure(ctx);
             self.eviction_owed = true;
         }
         if self.network_reachable && !self.offline {
@@ -6253,10 +6458,11 @@ impl App {
         }
         let dark = ctx.theme() == egui::Theme::Dark;
         let skin = self.settings.skin;
-        let palette = match self.custom_palette(dark) {
+        let palette = match (self.preview_skin, self.custom_palette(dark)) {
+            (Some(preview), _) => preview.palette(dark),
             // A palette file sets the colours and keeps the look.
-            Some(palette) => Palette { skin, ..palette },
-            None => skin.palette(dark),
+            (_, Some(palette)) => Palette { skin, ..palette },
+            (_, None) => skin.palette(dark),
         };
         if self.applied_dark != Some(dark) || self.palette != palette {
             // The first colours need no reveal.
@@ -6510,7 +6716,7 @@ impl App {
     /// The downloaded file for `url`, once the art cache has it.
     ///
     /// Windows and macOS are handed a file rather than the URL, so the disk
-    /// is asked until the download lands and the answer remembered after
+    /// is checked by a file worker and the answer remembered after
     /// that; macOS aborts on a remote image that fails to load. The
     /// player bar only ever draws the small cover, so on a miss the full-size
     /// artwork is fetched here -- the one request the controls add.
@@ -6520,6 +6726,9 @@ impl App {
     /// file's cover has no URL the desktop can fetch, so every platform
     /// gets the copy the art loader keeps of it.
     fn media_art_file(&mut self, ctx: &egui::Context, url: &str) -> Option<PathBuf> {
+        if self.clearing_art.is_some() {
+            return None;
+        }
         let local = url.starts_with(crate::local_tags::ART_SCHEME);
         if cfg!(target_os = "linux") && !local {
             return None;
@@ -6529,20 +6738,12 @@ impl App {
         {
             return Some(file.clone());
         }
-        match self.backend.art().cached_file(url) {
-            Some(file) => {
-                self.media_art = Some((url.to_owned(), file.clone()));
-                Some(file)
-            }
-            // On a metered connection the controls go without the large
-            // cover rather than download one for every song.
-            None => {
-                if local || !self.metered() {
-                    self.backend.art().prefetch(ctx, url);
-                }
-                None
-            }
-        }
+        let file = self
+            .backend
+            .art()
+            .media_file(ctx, url, local || !self.metered())?;
+        self.media_art = Some((url.to_owned(), file.clone()));
+        Some(file)
     }
 
     pub fn thumb_state(&self, dark: bool) -> crate::thumbbar::ThumbState {
@@ -6962,6 +7163,7 @@ impl App {
     /// Fills the Home shelves Spotify has not answered for yet.
     fn restore_home(&mut self, cached: HomeSnapshot) {
         let home = &mut self.home;
+        home.cached_at = home.cached_at.max(cached.cached_at);
         if let Some(recent) = cached.recently_played
             && home.recently_played.get().is_none()
         {
@@ -7075,6 +7277,10 @@ impl App {
         };
         let home = &self.home;
         let snapshot = HomeSnapshot {
+            cached_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
             recently_played: home.recently_played.get().cloned(),
             top_artists: home.top_artists.get().cloned(),
             top_tracks: home.top_tracks_by_period[0].get().cloned().or_else(|| {
@@ -7534,6 +7740,10 @@ impl App {
 
     /// Supersedes an older shelf request without clearing its visible cards.
     fn load_made_for_you(&mut self, force: bool) {
+        // Only a deliberate refresh should retry a denied shelf this session.
+        if self.home.mixes_denied && !force {
+            return;
+        }
         self.home.made_for_you_generation += 1;
         if !self.home.made_for_you_loading {
             self.home.awaiting += 1;
@@ -9220,6 +9430,8 @@ impl App {
                 if changed {
                     self.home.made_for_you_personalized = personalized;
                 }
+                self.home.mixes_denied = result.as_ref().is_err_and(|e| e.status() == Some(403))
+                    || top_mixes.as_ref().is_err_and(|e| e.status() == Some(403));
                 self.home.made_for_you.refresh(result);
                 self.home.top_mixes.refresh(top_mixes);
                 if self.home.made_for_you_loading {
@@ -11122,7 +11334,13 @@ impl App {
     }
 
     fn touch_page(&mut self, page: &Page) {
-        self.page_used.insert(page.clone(), Instant::now());
+        // Both views use the same artist data. A separate liked-songs key
+        // would survive eviction and leave the artist's LRU stamp stale.
+        let key = match page {
+            Page::ArtistLikedSongs(id) => Page::Artist(id.clone()),
+            other => other.clone(),
+        };
+        self.page_used.insert(key, Instant::now());
     }
 
     fn read_cached_track(&mut self, id: &str) -> Option<Track> {
@@ -11133,7 +11351,8 @@ impl App {
 
     /// Drops page caches that exceed the cap, keeping the open page, the
     /// playing context, and the most recently used pages. History does not
-    /// protect a page from the cap. Track metadata is an LRU of 800.
+    /// protect a page from the cap. Keep at most 800 tracks, with a second
+    /// limit on the combined size of their inactive metadata.
     /// Table-row copies of dropped playlist and album pages go with them.
     fn evict_stale_pages(&mut self) {
         const MAX_PLAYLIST_PAGES: usize = 12;
@@ -11271,8 +11490,42 @@ impl App {
                 self.track_used.shrink_to(2 * MAX_TRACK_CACHE);
             }
         }
+        self.limit_track_metadata();
         let current = self.page().clone();
         self.retain_table_rows(&current);
+    }
+
+    fn limit_track_metadata(&mut self) {
+        const BUDGET: usize = 8 * 1024 * 1024;
+        // Runs on page maintenance, never on a cache hit. The count cap
+        // above bounds this scan. No sorting or allocations in the common case.
+        let charge = |(id, track): (&String, &Track)| {
+            std::mem::size_of::<(String, Track)>() + id.capacity() + track_retained_bytes(track)
+        };
+        if self.track_cache.iter().map(charge).sum::<usize>() <= BUDGET {
+            return;
+        }
+        let playing = self.now_playing().and_then(|now| now.id);
+        let mut candidates: Vec<_> = self
+            .track_cache
+            .iter()
+            .filter(|(id, _)| playing.as_ref() != Some(*id))
+            .map(|pair| (self.track_used.get(pair.0).copied(), pair.0, charge(pair)))
+            .collect();
+        candidates.sort_unstable_by(|a, b| b.cmp(a));
+        let mut left = BUDGET;
+        let mut discard = Vec::new();
+        for (_, id, bytes) in candidates {
+            if bytes > left {
+                discard.push(id.clone());
+            } else {
+                left -= bytes;
+            }
+        }
+        for id in discard {
+            self.track_cache.remove(&id);
+            self.track_used.remove(&id);
+        }
     }
 
     // ---- playback --------------------------------------------------------------
@@ -15260,25 +15513,9 @@ impl App {
                     return;
                 }
                 if from < self.manual_queue.len() {
-                    let uri = self.manual_queue.remove(from);
-                    let at = (if to > from { to - 1 } else { to }).min(self.manual_queue.len());
-                    self.manual_queue.insert(at, uri);
-                    // Pending additions are tracked by manual_queue index;
-                    // shift them the same way the move just shifted the row
-                    // they point at, or they end up naming a different song.
-                    for addition in &mut self.pending_queue_adds {
-                        if addition.manual_index == from {
-                            addition.manual_index = at;
-                        } else if from < addition.manual_index && addition.manual_index <= at {
-                            addition.manual_index -= 1;
-                        } else if at <= addition.manual_index && addition.manual_index < from {
-                            addition.manual_index += 1;
-                        }
-                    }
-                    self.show_manual_queue_order(queued_len);
+                    let at = (if to > from { to - 1 } else { to }).min(self.manual_queue.len() - 1);
+                    self.move_manual(from, at, queued_len, true);
                 }
-                self.session_dirty = true;
-                self.resync_local_queue();
             }
             Action::RemoveFromQueue { rows } => self.remove_from_queue(rows),
             Action::InsertInQueue { items, position } => {
@@ -15928,6 +16165,46 @@ impl App {
                     self.backend.send(Command::DiscoverReceivers);
                 }
             }
+            Action::PreparePrevious => {
+                if self.can_prepare_previous()
+                    && let Some(version) =
+                        crate::updates::previous_version(self.settings.previous_version.as_deref())
+                {
+                    self.previous = crate::updates::Previous::Fetching;
+                    self.backend
+                        .send(Command::PreparePrevious(version.to_owned()));
+                }
+            }
+            Action::CancelPrevious => {
+                if !matches!(
+                    self.previous,
+                    crate::updates::Previous::Installing | crate::updates::Previous::Fetching
+                ) {
+                    self.previous = crate::updates::Previous::Idle;
+                }
+            }
+            Action::InstallPrevious => {
+                use crate::updates::Previous;
+                if !self.offline
+                    && !self.update_checking
+                    && self.update_source.is_github()
+                    && matches!(
+                        self.update_download,
+                        crate::updates::DownloadState::Idle
+                            | crate::updates::DownloadState::Failed(_)
+                    )
+                    && let Previous::Ready(prepared) = &self.previous
+                    && crate::updates::previous_version(self.settings.previous_version.as_deref())
+                        == Some(prepared.version())
+                    && let Previous::Ready(prepared) =
+                        std::mem::replace(&mut self.previous, Previous::Installing)
+                {
+                    self.backend.send(Command::InstallUpdate {
+                        prepared,
+                        arguments: self.update_restart_arguments.clone(),
+                    });
+                }
+            }
             Action::CheckForUpdates => self.check_for_updates(true),
             Action::ShowUpdate => {
                 self.show_update = true;
@@ -15938,10 +16215,13 @@ impl App {
                 }
             }
             Action::DownloadUpdate => {
-                if matches!(
-                    self.update_download,
-                    crate::updates::DownloadState::Idle | crate::updates::DownloadState::Failed(_)
-                ) && let Some(release) = self.update.clone()
+                if !self.previous.busy()
+                    && matches!(
+                        self.update_download,
+                        crate::updates::DownloadState::Idle
+                            | crate::updates::DownloadState::Failed(_)
+                    )
+                    && let Some(release) = self.update.clone()
                 {
                     self.update_download = crate::updates::DownloadState::Downloading {
                         received: 0,
@@ -16028,6 +16308,7 @@ impl App {
                 self.mark_settings_dirty();
             }
             Action::SetTheme(choice) => {
+                self.preview_skin = None;
                 self.settings.theme = choice;
                 self.settings.custom_theme = None;
                 self.settings.custom_theme_cache = None;
@@ -16036,6 +16317,7 @@ impl App {
                 self.apply_theme(ctx);
             }
             Action::SetSkin(skin) => {
+                self.preview_skin = None;
                 self.settings.skin = skin;
                 self.settings.custom_theme = None;
                 self.settings.custom_theme_cache = None;
@@ -16062,6 +16344,7 @@ impl App {
                 ctx.request_repaint();
             }
             Action::SetCustomTheme(filename) => {
+                self.preview_skin = None;
                 if let Some(theme) = self.custom_themes.find(&filename) {
                     self.settings.custom_theme_cache = Some(theme.clone());
                     self.settings.custom_theme = Some(filename);
@@ -16310,6 +16593,7 @@ impl App {
             }
             Action::ClearPlayHistory => {
                 self.dj_heard.clear();
+                self.dj_recordings.clear();
                 self.dj_profile = Default::default();
                 self.studio = Default::default();
                 self.studio_session = Default::default();
@@ -16328,25 +16612,12 @@ impl App {
                 }
             }
             Action::ClearArtCache => {
-                self.storage_usage.invalidate();
-                match self.backend.art().clear_disk_cache() {
-                    Ok(bytes) => {
-                        ctx.forget_all_images();
-                        // The media controls hold a path into what was just
-                        // deleted; forget it, or the next sync hands the system
-                        // a file that is no longer there.
-                        self.media_art = None;
-                        self.toast(
-                            // Translators: {size} is a size in megabytes, such as 12.5.
-                            gettext(self.locale, "Cleared {size} MB of artwork")
-                                .replace("{size}", &format!("{:.1}", bytes as f64 / 1_048_576.0)),
-                        );
-                    }
-                    Err(error) => self.toast_error(
-                        // Translators: {error} is an error message.
-                        gettext(self.locale, "Couldn't clear artwork: {error}")
-                            .replace("{error}", &error.to_string()),
-                    ),
+                if self.clearing_art.is_none() {
+                    // Never hand the desktop a path the file worker may remove.
+                    self.media_art = None;
+                    ctx.forget_all_images();
+                    self.storage_usage.invalidate();
+                    self.clearing_art = Some(self.backend.art().clear_in_background(ctx));
                 }
             }
             Action::SetCustomTitlebar(custom) => {
@@ -16572,8 +16843,21 @@ impl App {
         }
     }
 
+    pub(crate) fn can_prepare_previous(&self) -> bool {
+        !self.previous.busy()
+            && !self.update_checking
+            && !self.offline
+            && self.update_source.is_github()
+            && matches!(
+                self.update_download,
+                crate::updates::DownloadState::Idle | crate::updates::DownloadState::Failed(_)
+            )
+            && crate::updates::previous_version(self.settings.previous_version.as_deref()).is_some()
+    }
+
     fn check_for_updates(&mut self, manual: bool) {
-        if self.update_checking
+        if self.previous.busy()
+            || self.update_checking
             || (self.offline && self.update_source.is_github())
             || !matches!(
                 self.update_download,
@@ -16807,13 +17091,41 @@ impl App {
 }
 
 impl App {
+    pub(crate) fn finish_art_clear(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(pending) = &self.clearing_art else {
+            return;
+        };
+        let result = match pending.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(std::io::ErrorKind::Interrupted.into()),
+            Ok(result) => result,
+        };
+        self.clearing_art = None;
+        self.storage_usage.invalidate();
+        match result {
+            Ok(bytes) => self.toast(
+                // Translators: {size} is a size in megabytes, such as 12.5.
+                gettext(self.locale, "Cleared {size} MB of artwork")
+                    .replace("{size}", &format!("{:.1}", bytes as f64 / 1_048_576.0)),
+            ),
+            Err(error) => self.toast_error(
+                // Translators: {error} is an error message.
+                gettext(self.locale, "Couldn't clear artwork: {error}")
+                    .replace("{error}", &error.to_string()),
+            ),
+        }
+    }
+
     /// Runs background work with or without a main window.
     pub fn background_frame(&mut self, ctx: &egui::Context) {
+        self.finish_art_clear();
         if self.autoscroll.cancel_if_unfocused(ctx) {
             self.scrolling.stop();
         }
         self.handle_control_commands();
         self.quit_when_asked(crate::terminate::requested());
+        let starting = matches!(self.auth, AuthStatus::Starting);
         self.handle_events();
         self.release_session_shelves(Instant::now());
         self.open_pending_link();
@@ -16831,6 +17143,16 @@ impl App {
         self.sync_window_title(ctx, current.as_ref());
         self.sync_media_controls(ctx, current);
         self.remember_geometry(ctx);
+        // Include the initial window bounds in the signed-out reset. Later
+        // moves and edits still use the normal save delay.
+        if starting && matches!(self.auth, AuthStatus::SignedOut) && !self.offline {
+            if self.settings_dirty {
+                self.save_settings();
+            }
+            if self.session_dirty {
+                self.save_session();
+            }
+        }
         #[cfg(windows)]
         self.refit_undersized_window(ctx);
         #[cfg(target_os = "macos")]
@@ -16949,7 +17271,8 @@ impl App {
         self.update.as_ref().map(|release| {
             crate::updates::offer(
                 &release.version,
-                self.settings.update_automatically,
+                self.settings.update_automatically
+                    && self.snoozed_release.as_ref() != Some(&release.version),
                 self.settings.newest_run.as_deref(),
             )
         })
@@ -16964,7 +17287,12 @@ impl App {
             self.settings.newest_run.as_deref(),
         );
         if self.settings.newest_run.as_deref() != Some(newest.as_str()) {
-            self.settings.newest_run = Some(newest);
+            self.settings.previous_version = self.settings.newest_run.replace(newest).filter(|s| {
+                s.len() <= 32
+                    && !s.is_empty()
+                    && s.split('.').count() == 3
+                    && s.split('.').all(|part| part.parse::<u32>().is_ok())
+            });
             self.mark_settings_dirty();
         }
     }
@@ -16972,6 +17300,14 @@ impl App {
     /// Takes an automatic update step now, or holds it until the connection
     /// is neither metered nor down.
     fn take_update_step(&mut self, step: HeldUpdate) {
+        if self
+            .update
+            .as_ref()
+            .is_some_and(|r| self.snoozed_release.as_ref() == Some(&r.version))
+        {
+            self.held_update = None;
+            return;
+        }
         if self.downloads_wait() {
             self.held_update = Some(step);
             return;
@@ -17322,6 +17658,23 @@ impl App {
         // planned from are never later than the ones they were drawn at: a
         // slow frame cannot leave a fade unfinished until the next one.
         let drawn_from = Instant::now();
+        // A fast repaint burst hands over an accessibility tree every
+        // ACCESSIBILITY_PACE only; see AccessibilityPace.
+        match self.accessibility.step(ctx.input(|input| input.time)) {
+            AccessibilityStep::Collect => ctx.enable_accesskit(),
+            AccessibilityStep::CollectAndRepaint => {
+                ctx.enable_accesskit();
+                // The tree this frame asked for is only built on the next.
+                // A non-zero delay asks for that one frame without egui's
+                // extra settling frame that a plain repaint request brings.
+                ctx.request_repaint_after(Duration::from_millis(1));
+            }
+            AccessibilityStep::Skip(wait) => {
+                ctx.disable_accesskit();
+                ctx.request_repaint_after(wait);
+            }
+            AccessibilityStep::SkipQuiet => ctx.disable_accesskit(),
+        }
         self.pixels_per_point = ctx.pixels_per_point();
         self.refresh_frame_now();
         self.apply_theme(ctx);
@@ -18407,27 +18760,39 @@ fn cap_uris_around(uris: &[String], index: u32) -> (Vec<String>, u32) {
     (uris[start..end].to_vec(), index - start as u32)
 }
 
-fn evict_lru_map<V>(
+fn evict_lru_map<V: crate::model::CachedPage>(
     map: &mut HashMap<String, V>,
     used: &HashMap<Page, Instant>,
     to_page: impl Fn(&str) -> Page,
     protected: &HashSet<String>,
     max: usize,
 ) {
-    if map.len() <= max {
-        return;
-    }
-    let overflow = map.len() - max;
-    let mut victims: Vec<(Option<Instant>, String)> = map
-        .keys()
-        .filter(|id| !protected.contains(*id))
-        .map(|id| {
-            let used = used.get(&to_page(id)).copied();
-            (used, id.clone())
+    // Each collection has its own budget. A pending edit, current view
+    // or playing context never competes for the inactive cache.
+    const COLD_BYTES: usize = 8 * 1024 * 1024;
+    let mut bytes = 0usize;
+    let mut cold: Vec<_> = map
+        .iter()
+        .filter(|(id, _)| !protected.contains(*id))
+        .map(|(id, page)| {
+            let size = page.payload_bytes() + id.capacity() + std::mem::size_of::<V>();
+            bytes = bytes.saturating_add(size);
+            (id, size)
         })
         .collect();
-    victims.sort();
-    for (_, id) in victims.into_iter().take(overflow) {
+    if bytes <= COLD_BYTES && map.len() <= max {
+        return;
+    }
+    cold.sort_by_cached_key(|(id, _)| (used.get(&to_page(id)).copied(), *id));
+    let mut remove = Vec::new();
+    for (id, size) in cold {
+        if map.len() - remove.len() <= max && bytes <= COLD_BYTES {
+            break;
+        }
+        bytes = bytes.saturating_sub(size);
+        remove.push(id.clone());
+    }
+    for id in remove {
         map.remove(&id);
     }
 }
@@ -28522,6 +28887,52 @@ mod tests {
         assert_eq!(app.manual_queue.len(), 2);
     }
 
+    #[test]
+    fn undo_keeps_the_original_row_even_with_large_metadata() {
+        let mut app = app_with_local_manual_queue();
+        let initial = app.manual_queue.clone();
+        let Loadable::Loaded(queue) = &mut app.queue else {
+            panic!("expected the local queue");
+        };
+        let crate::api::models::PlayableItem::Track(track) = &mut queue.queue[0] else {
+            panic!("expected a track");
+        };
+        track.name = "a".repeat(1024 * 1024);
+        app.remove_from_queue(vec![(0, initial[0].clone())]);
+        assert_eq!(app.manual_queue.len(), 2);
+        app.undo_removal();
+        app.tick_undo();
+        assert_eq!(app.manual_queue, initial);
+        let Loadable::Loaded(queue) = &app.queue else {
+            panic!("expected the restored queue");
+        };
+        let crate::api::models::PlayableItem::Track(track) = &queue.queue[0] else {
+            panic!("expected a restored track");
+        };
+        assert_eq!(track.name.len(), 1024 * 1024);
+    }
+
+    #[test]
+    fn undo_queue_move_preserves_order_and_checks_revision() {
+        let mut app = app_with_local_manual_queue();
+        let initial = app.manual_queue.clone();
+        let ctx = egui::Context::default();
+        for (from, to) in [(0, 3), (2, 0)] {
+            app.apply(Action::MoveInQueue { from, to }, &ctx);
+            assert_ne!(initial, app.manual_queue);
+            app.undo_removal();
+            app.tick_undo();
+            assert_eq!(initial, app.manual_queue);
+            assert_eq!(&queue_uris(&app).1[..3], &initial);
+        }
+        app.apply(Action::MoveInQueue { from: 0, to: 3 }, &ctx);
+        app.manual_queue.swap(0, 1);
+        let fresh = app.manual_queue.clone();
+        app.undo_removal();
+        app.tick_undo();
+        assert_eq!(fresh, app.manual_queue);
+    }
+
     fn app_with_local_manual_queue() -> App {
         let mut app = headless_app();
         app.auth = AuthStatus::Connected {
@@ -35568,6 +35979,102 @@ mod tests {
         );
     }
 
+    struct ArtworkTestRoot(std::path::PathBuf);
+
+    impl Drop for ArtworkTestRoot {
+        fn drop(&mut self) {
+            if self.0.parent() == Some(std::env::temp_dir().as_path())
+                && self
+                    .0
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("rustifly-volume-test-")
+            {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+
+    fn artwork_test_app() -> (ArtworkTestRoot, App) {
+        let app = headless_app();
+        let root = ArtworkTestRoot(app.dirs.cache.parent().unwrap().to_owned());
+        (root, app)
+    }
+
+    #[test]
+    fn artwork_io_clear_does_not_walk_the_directory_on_the_ui_thread() {
+        let (_root, mut app) = artwork_test_app();
+        let ctx = egui::Context::default();
+        let art = app.dirs.art_cache_dir();
+        std::fs::create_dir_all(&art).unwrap();
+        for i in 0..128 {
+            std::fs::write(art.join(i.to_string()), [0u8; 256]).unwrap();
+        }
+        let before = crate::images::DISK_CALLS.get();
+        let start = std::time::Instant::now();
+        app.apply(Action::ClearArtCache, &ctx);
+        let action = start.elapsed();
+        let deadline = start + std::time::Duration::from_secs(10);
+        while std::fs::read_dir(&art).unwrap().next().is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        eprintln!(
+            "clear action {action:?}, files gone after {:?}",
+            start.elapsed()
+        );
+        assert_eq!(crate::images::DISK_CALLS.get() - before, 0);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn artwork_io_misses_do_not_probe_the_disk_on_the_ui_thread() {
+        let (_root, mut app) = artwork_test_app();
+        change_power(&app, |conditions| conditions.metered = true);
+        let ctx = egui::Context::default();
+        let before = crate::images::DISK_CALLS.get();
+        for _ in 0..200 {
+            assert_eq!(
+                app.media_art_file(&ctx, "https://i.scdn.co/image/metered"),
+                None
+            );
+        }
+        assert_eq!(crate::images::DISK_CALLS.get() - before, 0);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn artwork_io_existing_file_reaches_the_controls_then_clears() {
+        use sha1::Digest;
+        let (_root, mut app) = artwork_test_app();
+        change_power(&app, |conditions| conditions.metered = true);
+        let ctx = egui::Context::default();
+        let url = "https://i.scdn.co/image/stored";
+        let digest = sha1::Sha1::digest(url.as_bytes());
+        let path = app.dirs.art_cache_dir().join(format!("{digest:x}"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, [1u8; 256]).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(found) = app.media_art_file(&ctx, url) {
+                assert_eq!(found, path);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        app.apply(Action::ClearArtCache, &ctx);
+        assert_eq!(app.media_art_file(&ctx, url), None);
+        while app.clearing_art.is_some() {
+            app.finish_art_clear();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(!path.exists());
+        assert_eq!(app.media_art_file(&ctx, url), None);
+    }
+
     /// Emptying the artwork cache has to let the cover come back. The files
     /// are gone, so what the loader remembers of them goes too: an entry
     /// left behind answers the next request with a file that is no longer
@@ -38456,6 +38963,70 @@ mod tests {
     }
 
     #[test]
+    fn track_cache_counts_nested_album_allocations_below_the_entry_limit() {
+        let mut app = headless_app();
+        let oldest = Instant::now();
+        for i in 0..10 {
+            let id = format!("t{i}");
+            store_track(&mut app, &id);
+            app.track_cache.get_mut(&id).unwrap().album = Some(Album {
+                label: Some("x".repeat(900 * 1024)),
+                ..Default::default()
+            });
+            app.track_used.insert(id, oldest + Duration::from_secs(i));
+        }
+        app.evict_stale_pages();
+        assert_eq!(app.track_cache.len(), 9);
+        assert!(!app.track_used.contains_key("t0"));
+        assert!(!app.track_cache.contains_key("t0"));
+        assert!(app.track_cache.contains_key("t9"));
+    }
+
+    #[test]
+    fn budget_guard_limits_inactive_pages_without_losing_edits() {
+        let mut app = headless_app();
+        for i in 0..7 {
+            let id = format!("pl{i}");
+            seed_playlist(&mut app, &id);
+            let page = app.playlist_pages.get_mut(&id).unwrap();
+            page.items.items.push(crate::api::models::PlaylistItem {
+                added_at: Some("x".repeat(2 * 1024 * 1024)),
+                ..Default::default()
+            });
+            if i == 0 {
+                page.pending_writes = 1;
+            }
+        }
+        app.open(Page::Playlist("pl6".into()));
+        app.evict_stale_pages();
+        assert!(app.playlist_pages.contains_key("pl0"));
+        assert!(app.playlist_pages.contains_key("pl6"));
+        assert!(
+            app.playlist_pages.len() <= 5,
+            "{} pages retained",
+            app.playlist_pages.len()
+        );
+        assert!(!app.playlist_pages.contains_key("pl1"));
+    }
+
+    #[test]
+    fn artist_liked_history_uses_the_artist_lru() {
+        let mut app = headless_app();
+        for i in 0..200 {
+            let id = format!("artist{i}");
+            app.artist_pages.entry(id.clone()).or_default();
+            app.open(Page::ArtistLikedSongs(id));
+        }
+        assert_eq!(app.artist_pages.len(), 10);
+        assert_eq!(app.page_used.len(), app.artist_pages.len());
+        assert!(
+            app.page_used
+                .contains_key(&Page::Artist("artist199".into()))
+        );
+        assert!(!app.artist_pages.contains_key("artist0"));
+    }
+
+    #[test]
     fn reset_data_clears_cache_recency() {
         let mut app = headless_app();
         seed_playlist(&mut app, "pl0");
@@ -38541,6 +39112,62 @@ mod tests {
     }
 
     #[test]
+    fn artwork_pressure_does_not_wait_twenty_seconds() {
+        let mut app = headless_app();
+        let ctx = egui::Context::default();
+        for i in 0..40 {
+            let url = format!("https://example.invalid/{i}");
+            app.backend
+                .art()
+                .note_texture(&url, &crate::images::scaled_uri(&url, 640), 640, 640);
+        }
+        app.last_eviction = Instant::now();
+        app.tick(&ctx);
+        let count = (0..40)
+            .filter(|i| {
+                app.backend
+                    .art()
+                    .has_copy(&format!("https://example.invalid/{i}"))
+            })
+            .count();
+        assert!(count <= 11, "{count} textures still cached");
+        assert!(app.backend.art().has_copy("https://example.invalid/39"));
+    }
+
+    #[test]
+    fn inactive_table_copies_respect_byte_budget() {
+        let mut app = headless_app();
+        let large = Page::LikedSongs;
+        crate::ui::collection::remember_table_items(
+            &mut app,
+            large.clone(),
+            0,
+            0,
+            0,
+            vec![(
+                PlayableItem::Track(Track {
+                    name: "x".repeat(9 * 1024 * 1024),
+                    ..Track::default()
+                }),
+                None,
+                None,
+            )],
+        );
+        assert!(
+            app.table_rows.contains_key(&large),
+            "active rows stay available"
+        );
+        let current = Page::TopSongs;
+        crate::ui::collection::remember_table_items(&mut app, current.clone(), 0, 0, 0, vec![]);
+        assert!(app.table_rows.contains_key(&current));
+        assert!(
+            !app.table_rows.contains_key(&large),
+            "{} bytes remain",
+            app.table_rows_retained_bytes()
+        );
+    }
+
+    #[test]
     fn evict_stale_pages_drops_table_row_copies() {
         let mut app = headless_app();
         for i in 0..12 {
@@ -38574,6 +39201,70 @@ mod tests {
             !app.table_rows.contains_key(&Page::Playlist("pl0".into())),
             "its table-row copy must go with it"
         );
+    }
+
+    #[test]
+    fn snoozing_only_defers_one_release_until_a_manual_check() {
+        let mut app = headless_app();
+        let notice = |manual, version: &str| Event::UpdateChecked {
+            manual,
+            result: Ok(Some(crate::updates::Release {
+                version: version.into(),
+                url: String::new(),
+                published_at: None,
+            })),
+        };
+        app.snoozed_release = Some("3.8.9".into());
+        app.handle_backend_events(vec![notice(false, "3.8.9")]);
+        assert_eq!(app.snoozed_release.as_deref(), Some("3.8.9"));
+        assert_ne!(app.update_offer(), Some(crate::updates::Offer::Automatic));
+        app.handle_backend_events(vec![notice(false, "3.9.0")]);
+        assert!(app.snoozed_release.is_none());
+        assert_eq!(
+            app.settings
+                .last_update_result
+                .as_ref()
+                .unwrap()
+                .1
+                .as_deref(),
+            Some("3.9.0")
+        );
+        app.snoozed_release = Some("3.9.0".into());
+        app.handle_backend_events(vec![notice(true, "3.9.0")]);
+        assert!(app.snoozed_release.is_none());
+    }
+
+    #[test]
+    fn previous_package_cannot_replace_an_update_in_progress_or_start_itself() {
+        use crate::updates::{DownloadState, Previous};
+        let mut app = headless_app();
+        app.settings.previous_version = Some("0.0.1".into());
+        app.offline = false;
+        assert!(app.can_prepare_previous());
+        app.update_checking = true;
+        assert!(!app.can_prepare_previous());
+        app.update_checking = false;
+        app.update_download = DownloadState::Downloading {
+            received: 1,
+            total: 2,
+        };
+        assert!(!app.can_prepare_previous());
+        app.update_download = DownloadState::Idle;
+        app.previous = Previous::Fetching;
+        app.check_for_updates(true);
+        assert!(!app.update_checking);
+        app.handle_backend_events(vec![Event::PreviousPrepared(Ok(None))]);
+        assert!(matches!(app.previous, Previous::Unavailable));
+        app.handle_backend_events(vec![Event::PreviousPrepared(Err(()))]);
+        assert!(matches!(app.previous, Previous::Unavailable));
+        app.previous = Previous::Fetching;
+        app.handle_backend_events(vec![Event::PreviousPrepared(Err(()))]);
+        assert!(matches!(app.previous, Previous::Failed));
+        app.apply(Action::InstallPrevious, &egui::Context::default());
+        assert!(matches!(app.previous, Previous::Failed));
+        assert!(app.actions.is_empty());
+        app.offline = true;
+        assert!(!app.can_prepare_previous());
     }
 
     #[test]
@@ -49405,5 +50096,77 @@ mod tests {
             draw(&mut app, vec![press(egui::PointerButton::Primary, false)]);
             app.backend.shutdown();
         }
+    }
+
+    #[test]
+    fn accessibility_trees_follow_fast_bursts_at_their_own_pace() {
+        use super::{ACCESSIBILITY_FAST, ACCESSIBILITY_PACE, AccessibilityPace, AccessibilityStep};
+        let mut pace = AccessibilityPace::default();
+        // Resting frames keep a tree each and ask for nothing else.
+        let mut now = 0.0;
+        for _ in 0..5 {
+            now += 0.05;
+            assert_eq!(pace.step(now), AccessibilityStep::Collect);
+        }
+        // A burst at 240 Hz hands over one tree per pace, each carried by a
+        // frame that was asked for, and the frame after it skips quietly.
+        let mut trees = 0;
+        let mut last_tree = now;
+        for i in 0..80 {
+            now += 1.0 / 240.0;
+            match pace.step(now) {
+                AccessibilityStep::CollectAndRepaint => {
+                    assert!(
+                        trees == 0 || now - last_tree >= ACCESSIBILITY_PACE - 1.0 / 240.0 - 1e-6,
+                        "tree {trees} at frame {i}: {}",
+                        now - last_tree
+                    );
+                    // The frame it asks for is the next one.
+                    now += 0.001;
+                    assert_eq!(pace.step(now), AccessibilityStep::SkipQuiet);
+                    trees += 1;
+                    last_tree = now;
+                }
+                AccessibilityStep::Skip(wait) => {
+                    assert!(
+                        wait > Duration::ZERO
+                            && wait
+                                <= Duration::from_secs_f64(ACCESSIBILITY_PACE)
+                                    + Duration::from_micros(1)
+                    );
+                }
+                // The first burst frame after a resting frame collected a
+                // tree, and so did the frame after a forced one.
+                AccessibilityStep::SkipQuiet => {}
+                AccessibilityStep::Collect => panic!("collect in a burst at frame {i}"),
+            }
+        }
+        assert!((3..=10).contains(&trees), "{trees}");
+        // A burst that ends on a skipped frame wakes once, lands the tree in
+        // one frame that was asked for, and then lets the window rest.
+        let mut pace = AccessibilityPace::default();
+        let mut now = 0.0;
+        assert_eq!(pace.step(now), AccessibilityStep::Collect);
+        let mut wait = None;
+        while wait.is_none() {
+            now += 1.0 / 240.0;
+            if let AccessibilityStep::Skip(left) = pace.step(now) {
+                wait = Some(left);
+            }
+        }
+        now += wait.unwrap().as_secs_f64();
+        assert_eq!(pace.step(now), AccessibilityStep::CollectAndRepaint);
+        now += 0.001;
+        assert_eq!(pace.step(now), AccessibilityStep::SkipQuiet);
+        // A frame that still comes after that skips until the tree is due again.
+        now += 1.0 / 240.0;
+        assert!(matches!(pace.step(now), AccessibilityStep::Skip(_)));
+        // A slow frame after a skipped pass asks for the one frame that lands
+        // the settled tree.
+        now += 0.05;
+        assert_eq!(pace.step(now), AccessibilityStep::CollectAndRepaint);
+        now += 0.001;
+        assert_eq!(pace.step(now), AccessibilityStep::SkipQuiet);
+        const { assert!(ACCESSIBILITY_FAST > 1.0 / 240.0) };
     }
 }

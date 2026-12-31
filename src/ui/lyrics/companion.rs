@@ -2,7 +2,12 @@ use super::*;
 use std::sync::atomic::Ordering::Relaxed;
 
 pub(super) fn timing_offset(app: &App, uri: &str) -> i32 {
-    let manual = i32::from(app.studio.lyric_offset(uri));
+    let mut manual = i32::from(app.studio.lyric_offset(uri));
+    if !app.studio.output_offsets.is_empty()
+        && let Some(id) = output_id(app)
+    {
+        manual += i32::from(app.studio.output_offset(&id));
+    }
     // Only the WASAPI bridge reports its real queue. Never guess Bluetooth,
     // a remote speaker's clock, or an unknown device's hardware latency.
     let queued = if app.targets_own_soloist() {
@@ -11,6 +16,15 @@ pub(super) fn timing_offset(app: &App, uri: &str) -> i32 {
         0
     };
     manual - queued
+}
+
+pub(super) fn output_id(app: &App) -> Option<String> {
+    match app.target() {
+        crate::app::Target::Remote(id) if !app.targets_own_soloist() => id
+            .filter(|s| !s.is_empty())
+            .map(|id| format!("connect/{id}")),
+        _ => app.audio_profile_id().map(|id| format!("audio/{id}")),
+    }
 }
 
 pub(super) fn extra_line(app: &App, ui: &mut egui::Ui, now: &crate::app::NowPlaying) {

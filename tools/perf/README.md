@@ -1,5 +1,25 @@
 # Offline checks for Windows
 
+## Optional profile-guided builds
+
+The standard Windows x64 build runs on baseline x64 CPUs. For a profile-guided
+build, install the project's Rust toolchain with `llvm-tools`, fetch locked
+dependencies, then run these commands from the repository root.
+
+```powershell
+python -B tools/perf/pgo.py --art <fixture-art-directory>
+python -B tools/perf/pgo.py --build
+```
+
+Training runs the offline demo probe and replaces the local
+`tools/perf/rustifly.profdata` only after a successful merge. Use
+`--scratch <directory>` on the same drive as the checkout if the default
+scratch root is unavailable. Retrain after toolchain or dependency changes.
+Use `--v3` on both commands only for a local build on a compatible CPU.
+Keep that machine-specific build out of the Windows downloads.
+
+## Comparisons
+
 Before editing, run `$env:RUSTIFLY_BASELINE = git rev-parse HEAD` in PowerShell. Keep that value in the same shell for the audio and graphics checks. They default to comparing your working tree with HEAD, so an unchanged tree only tests the harness. Use the same toolchain, flags, feature set, drivers and power profile on both sides. The Python scripts need psutil, ModernGL, NumPy and a local OpenGL 3.3 context. They run the embedded demo and generated test signals. They never start the account player, change firewall rules, move the pointer or require a foreground window.
 
 ## Preparing a comparison

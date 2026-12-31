@@ -167,6 +167,27 @@ impl AudioTap {
         }
     }
 
+    /// `try_push` for an already mixed-down mono signal, for the spectrum
+    /// copy that was resampled as one channel instead of two.
+    #[cfg(any(
+        target_os = "linux",
+        all(
+            feature = "soloist-native-audio",
+            any(test, target_os = "macos", target_os = "windows")
+        )
+    ))]
+    pub fn try_push_mono(&self, mono: &[f32], gain: f32) {
+        if self.watched()
+            && let Ok(mut samples) = self.samples.try_lock()
+            && samples.capacity() >= KEPT
+        {
+            let frames = &mono[mono.len().saturating_sub(KEPT)..];
+            let kept = samples.len();
+            samples.drain(..(kept + frames.len()).saturating_sub(KEPT));
+            samples.extend(frames.iter().map(|&sample| sample * gain));
+        }
+    }
+
     /// `clear` for a realtime thread, when it can have the lock.
     #[cfg(target_os = "linux")]
     pub fn try_clear(&self) {
@@ -610,6 +631,25 @@ mod tests {
             );
             assert_eq!(narrow.len(), wide.len());
         }
+    }
+
+    #[test]
+    fn the_mono_tap_push_matches_an_equal_channel_stereo_push() {
+        let mono = AudioTap::new();
+        let stereo = AudioTap::new();
+        mono.watch();
+        stereo.watch();
+        let samples: Vec<f32> = (0..KEPT + 37).map(|i| (i as f32 * 0.17).sin()).collect();
+        let doubled: Vec<f32> = samples.iter().flat_map(|&v| [v, v]).collect();
+        mono.try_push_mono(&samples, 0.37);
+        stereo.try_push(&doubled, 0.37);
+        let (a, b) = (mono.samples.lock().unwrap(), stereo.samples.lock().unwrap());
+        assert_eq!(a.len(), b.len());
+        assert!(
+            a.iter()
+                .zip(b.iter())
+                .all(|(x, y)| x.to_bits() == y.to_bits())
+        );
     }
 
     #[test]

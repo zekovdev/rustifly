@@ -3,6 +3,8 @@
 [target.x86_64-pc-windows-msvc]
 # Ships with Rust and links in a fraction of link.exe's time and memory.
 linker = "rust-lld.exe"
+# The distributable must start on baseline x64 CPUs. DSP and image code select
+# SIMD at runtime. Use tools/perf/pgo.py for profile-guided builds on Windows.
 rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.aarch64-pc-windows-msvc]

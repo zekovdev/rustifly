@@ -70,7 +70,7 @@ pub fn prepare(bytes: &[u8]) -> Result<Cover, String> {
     let image = bounded_decode(bytes)?;
     // Preserve the entire image and its aspect ratio. Flatten transparency
     // onto white because JPEG has no alpha channel.
-    let mut pixels = image.thumbnail(640, 640).into_rgba8();
+    let mut pixels = crate::images::scale_thumbnail(&image, 640, 640).into_rgba8();
     for pixel in pixels.pixels_mut() {
         let alpha = u32::from(pixel[3]);
         for channel in &mut pixel.0[..3] {
@@ -80,7 +80,7 @@ pub fn prepare(bytes: &[u8]) -> Result<Cover, String> {
     }
     let original = image::DynamicImage::ImageRgba8(pixels);
     for size in [640, 480, 320] {
-        let rgb = original.thumbnail(size, size).into_rgb8();
+        let rgb = crate::images::scale_thumbnail(&original, size, size).into_rgb8();
         for quality in [90, 80, 70, 60] {
             let mut jpeg = Vec::new();
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality)

@@ -29,11 +29,11 @@ fn field_id() -> egui::Id {
 
 /// A query a `--demo-show` surface asks the palette to open with. Screenshots
 /// are the only caller: a capture cannot type into the field.
-#[cfg(feature = "demo")]
+#[cfg(any(test, feature = "demo"))]
 static DEMO_QUERY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Opens the demo palette with this text already typed.
-#[cfg(feature = "demo")]
+#[cfg(any(test, feature = "demo"))]
 pub fn demo_query(query: &str) {
     if let Ok(mut held) = DEMO_QUERY.lock() {
         *held = Some(query.to_string());
@@ -41,7 +41,7 @@ pub fn demo_query(query: &str) {
 }
 
 /// The query the demo asked for, once.
-#[cfg(feature = "demo")]
+#[cfg(any(test, feature = "demo"))]
 fn take_demo_query() -> Option<String> {
     DEMO_QUERY.lock().ok().and_then(|mut held| held.take())
 }
@@ -245,8 +245,32 @@ fn results<'a>(app: &'a App, query: &str, cached: &mut Option<Filtered>) -> Resu
     let mut groups = Vec::with_capacity(3);
     let mut shown = Vec::new();
     for (label, page) in go_to(app.locale) {
-        if matches(&label) {
+        let slot = match &page {
+            Page::Home => Some(0),
+            Page::LikedSongs => Some(1),
+            Page::Settings => Some(2),
+            _ => None,
+        };
+        if matches(&label)
+            || slot.is_some_and(|i| {
+                super::keys::binding_matches(&app.settings.command_keys, i, &needle)
+            })
+        {
             shown.push(Row::GoTo(label, page));
+        }
+    }
+    for (i, icon) in [
+        (3, Icon::Search),
+        (4, Icon::ListMusic),
+        (5, Icon::AudioLines),
+        (6, Icon::PanelLeft),
+    ] {
+        if super::keys::binding_matches(&app.settings.command_keys, i, &needle) {
+            shown.push(Row::Command(
+                gettext(app.locale, super::keys::NAMES[i]).into_owned(),
+                icon,
+                Box::new(super::keys::command(i)),
+            ));
         }
     }
     if needle.chars().count() >= 2 {
@@ -376,7 +400,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         came_from: ctx.memory(|memory| memory.focused()),
         ..State::default()
     });
-    #[cfg(feature = "demo")]
+    #[cfg(any(test, feature = "demo"))]
     if first && let Some(query) = take_demo_query() {
         state.query = query;
     }
