@@ -2,11 +2,12 @@
 
 Measure with bench.py BASE ART TRIALS --scratch SCRATCH --versus CANDIDATE
 --same-path --repeat 5 --modes pause:7,playing:10,motion:7
-Then run compare_release.py TRIALS > summary.csv.
+Then run compare_release.py TRIALS --check-budget > summary.csv.
 For longer playback runs pass --modes playing:33 --repeat 2 to both scripts.
 """
 import argparse
 import csv
+import math
 from pathlib import Path
 import statistics
 import sys
@@ -53,12 +54,13 @@ def summarize(folder, mode, trial, duration):
         raise ValueError(f"{folder}/{name}: CPU count changed during trial")
     logical_cpus = int(counts.pop() or 0)
     cpu = mean("tree_cpu")
+    resident = [int(r.get("tree_private_ws") or 0) for r in stable]
     return dict(
         build=folder.name, mode=mode, trial=trial,
         first_ms=issued(frames[0]), covers_ms=ready,
         private_mib=mean("tree_private") / 2**20, working_mib=mean("tree_ws") / 2**20,
-        private_ws_mib=(mean("tree_private_ws") / 2**20
-                        if all(r.get("tree_private_ws") for r in stable) else None),
+        private_ws_mib=mean("tree_private_ws") / 2**20 if min(resident) > 0 else None,
+        peak_private_ws_bytes=max(resident) if min(resident) > 0 else None,
         cpu_core_pct=cpu, logical_cpus=logical_cpus or None,
         cpu_system_pct=cpu / logical_cpus if logical_cpus else None,
         mcycles_s=mean("tree_cycles_per_s") / 1e6,
@@ -70,11 +72,48 @@ def summarize(folder, mode, trial, duration):
     )
 
 
+def budget_errors(data):
+    """Check full-process-tree measurements before rounding any displayed values."""
+    for mode in ("pause", "playing"):
+        runs = [r for r in data if r["mode"] == mode]
+        before = {r["trial"]: r for r in runs if r["build"] == "before"}
+        after = {r["trial"]: r for r in runs if r["build"] == "after"}
+        if not before or before.keys() != after.keys() or len(runs) != 2 * len(before):
+            yield f"{mode}: missing or duplicate paired trials"
+            continue
+        if any((r["peak_private_ws_bytes"] or 0) <= 0 or (r["logical_cpus"] or 0) <= 0
+               or not math.isfinite(r["seconds"]) or r["seconds"] <= 0
+               or r["cpu_system_pct"] is None or not math.isfinite(r["cpu_system_pct"])
+               or r["cpu_system_pct"] < 0 for r in runs):
+            yield f"{mode}: incomplete memory or CPU counters"
+            continue
+        if len({r["cover_bytes"] for r in runs}) != 1 or any(
+                r["cover_bytes"] <= 0 or (mode == "playing" and not r["frame_count"])
+                for r in runs):
+            yield f"{mode}: inconsistent covers or inactive playback timeline"
+        peak = max(r["peak_private_ws_bytes"] for r in after.values())
+        if peak > 25_000_000:
+            yield f"{mode}: peak private working set {peak:,} bytes exceeds 25 MB"
+        highest = max(r["cpu_system_pct"] for r in after.values())
+        if highest >= 0.05:
+            yield f"{mode}: highest trial CPU {highest:.6f}% must be below 0.050%"
+        if mode == "pause":
+            def cpu(group):
+                seconds = sum(r["seconds"] for r in group.values())
+                return sum(r["cpu_system_pct"] * r["seconds"] for r in group.values()) / seconds
+
+            old, new = cpu(before), cpu(after)
+            if new > old:
+                yield f"pause: CPU increased from {old:.6f}% to {new:.6f}%"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trials", type=Path)
     parser.add_argument("--repeat", type=int, default=5)
     parser.add_argument("--modes", default="pause:7,playing:10,motion:7")
+    parser.add_argument("--check-budget", action="store_true",
+                        help="Fail on missing data, CPU/RAM over budget or a pause CPU increase")
     opts = parser.parse_args()
     if opts.repeat < 1:
         parser.error("repeat must be positive")
@@ -98,6 +137,8 @@ def main():
     writer = csv.DictWriter(sys.stdout, fieldnames=data[0].keys(), lineterminator="\n")
     writer.writeheader()
     writer.writerows(data)
+    if opts.check_budget and (errors := list(budget_errors(data))):
+        raise SystemExit("Offline performance check failed:\n" + "\n".join(errors))
 
 
 if __name__ == "__main__":

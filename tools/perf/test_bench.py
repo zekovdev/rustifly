@@ -11,6 +11,32 @@ import report
 
 
 class FixtureTests(unittest.TestCase):
+    def test_budget_rejects_regressions_even_when_the_rounded_cpu_is_zero(self):
+        data = [dict(mode=mode, trial=1, build=build, seconds=4.25,
+                     peak_private_ws_bytes=25_000_000, logical_cpus=16, cpu_system_pct=0.0,
+                     cover_bytes=4030464, frame_count=int(mode == "playing"))
+                for mode in ("pause", "playing") for build in ("before", "after")]
+        self.assertEqual(list(compare_release.budget_errors(data)), [])
+        data[1].update(cpu_system_pct=0.00001, peak_private_ws_bytes=25_000_001)
+        data[3].update(cpu_system_pct=.05)
+        errors = list(compare_release.budget_errors(data))
+        self.assertEqual(len(errors), 3)
+        self.assertIn("25,000,001", errors[0])
+        self.assertIn("CPU increased", errors[1])
+        self.assertIn("playing", errors[2])
+
+    def test_budget_requires_both_modes_complete_counters_and_matching_content(self):
+        data = [dict(mode="playing", trial=1, build=build, seconds=4.25,
+                     peak_private_ws_bytes=20_000_000, logical_cpus=16, cpu_system_pct=.01,
+                     cover_bytes=4030464, frame_count=8) for build in ("before", "after")]
+        for missing in (dict(peak_private_ws_bytes=None), dict(cpu_system_pct=float("nan")),
+                        dict(cover_bytes=1), dict(frame_count=0)):
+            with self.subTest(missing=missing):
+                errors = list(compare_release.budget_errors([data[0], data[1] | missing]))
+                self.assertEqual(len(errors), 2)
+                self.assertIn("pause: missing", errors[0])
+                self.assertIn("playing:", errors[1])
+
     def test_summary_uses_recorded_cpu_count_and_handles_legacy_logs(self):
         samples = [dict(t=3+i/4, elapsed=.25, width="1920", height="1032",
                         stable="1", soloist_count="0", tree_cpu=".8", tree_private=2**20,
@@ -24,12 +50,17 @@ class FixtureTests(unittest.TestCase):
 
         legacy = summarize()
         self.assertIsNone(legacy["cpu_system_pct"])
+        self.assertIsNone(legacy["peak_private_ws_bytes"])
         self.assertIsNone(legacy["private_ws_mib"])
         for sample in samples:
             sample.update(logical_cpus="16", tree_private_ws=2**19)
         current = summarize()
         self.assertAlmostEqual(current["cpu_system_pct"], .05)
         self.assertAlmostEqual(current["private_ws_mib"], .5)
+        samples[2]["tree_private_ws"] = 25_000_001
+        self.assertEqual(summarize()["peak_private_ws_bytes"], 25_000_001)
+        samples[2]["tree_private_ws"] = ""
+        self.assertIsNone(summarize()["peak_private_ws_bytes"])
         samples[0]["logical_cpus"] = "8"
         with self.assertRaises(ValueError):
             summarize()

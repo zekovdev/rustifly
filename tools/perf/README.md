@@ -8,6 +8,20 @@ test profiles and build output, when Cargo returns or fails. To reuse an existin
 build cache across runs, set `CARGO_TARGET_DIR` explicitly. The caller owns that
 cache and its cleanup.
 
+## Check the RAM and CPU budget
+
+Run `python -B tools/perf/compare_release.py TRIALS --check-budget` after paired
+release measurements. Use the same `--repeat` and `--modes` as the recording.
+The command writes the CSV even on failure. It checks the highest sampled
+private working set of the process tree during each steady interval (25,000,000
+bytes maximum), each trial's mean system CPU (below 0.050%), and the
+duration-weighted pause CPU across trials (no increase). Missing counters,
+different cover sets by byte count, and a stopped playback timeline fail the check.
+
+Run longer trials when a single Windows scheduling tick changes the result.
+The offline timeline does not exercise streaming or decoding. Passing this check
+alone cannot establish continuous limits during real playback.
+
 ## Optional profile-guided builds
 
 The standard Windows x64 build runs on baseline x64 CPUs. For a profile-guided
