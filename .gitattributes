@@ -1,0 +1,17 @@
+.github/workflows/*.lock.yml linguist-generated=true
+# Protobuf fixtures must retain every wire byte across Windows checkouts.
+*.pb binary
+# So must the Cast root certificates and the Cast test chain.
+assets/cast/*.der binary
+src/testdata/cast/** binary
+# The shipped skins are checked against their sources byte for byte.
+assets/skins/** -text
+*.sh text eol=lf
+contrib/omarchy/rustifly-theme text eol=lf
+.github/scripts/check-*.py text eol=lf
+.github/scripts/ci-scope.py text eol=lf
+.github/scripts/*.rb text eol=lf
+packaging/check-appimage.py text eol=lf
+packaging/release-names.py text eol=lf
+packaging/flatpak/*.py text eol=lf
+packaging/windows/build-msi.py text eol=lf

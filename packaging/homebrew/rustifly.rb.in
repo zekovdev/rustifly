@@ -1,0 +1,21 @@
+cask "rustifly" do
+  version "@VERSION@"
+  sha256 "@MACOS_SHA256@"
+
+  url "https://github.com/zekovdev/rustifly/releases/download/v#{version}/rustifly-v#{version}-macos-universal.dmg"
+  name "Rustifly"
+  desc "Native Spotify client"
+  homepage "https://github.com/zekovdev/rustifly"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  app "Rustifly.app"
+
+  zap trash: [
+    "~/Library/Application Support/me.zekovdev.rustifly",
+    "~/Library/Caches/me.zekovdev.rustifly",
+  ]
+end

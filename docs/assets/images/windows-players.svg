@@ -1,0 +1,164 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="1635" viewBox="0 0 840 1635" role="img" aria-labelledby="title description">
+<title id="title">Windows 11 performance relative to Rustifly</title>
+<desc id="description">Lower values mean less time or resource use. The table below lists the measurements. The two minimized runs are separate. No GPU change was recorded while minimized.</desc>
+<style>
+text {font-family:"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:no-preference) {
+ .bar {transform-box:fill-box;transform-origin:left center;animation:draw 1.12s cubic-bezier(.27,.65,.24,1) both}
+ .ratio {animation:land .48s ease-out both}
+ @keyframes draw {from {transform:scaleX(0)} to {transform:scaleX(1)}}
+ @keyframes land {from {opacity:0;transform:translateY(6px)}}
+}
+</style>
+<rect width="840" height="1635" fill="#19181e" rx="24"/>
+<g fill="#fff9f3" font-weight="600">
+<text x="34" y="58" font-size="35" letter-spacing="-.8">Rustifly vs. Spotifast vs. Spotify</text>
+<text x="34" y="104" font-size="26" fill="#d2cdd8" font-weight="400">Time and resources used per app. Lower is better.</text>
+<text x="332" y="155" text-anchor="middle" fill="#ff906d" font-size="29">Rustifly</text>
+<text x="526" y="155" text-anchor="middle" fill="#fff9f3" font-size="29">Spotifast</text>
+<text x="720" y="155" text-anchor="middle" fill="#fff9f3" font-size="29">Spotify</text>
+<path d="M34 183h772" stroke="#42414b"/><text x="34" y="229" fill="#c6c1cd" font-size="28">Starting the app</text>
+<text x="34" y="292" font-size="26" font-weight="400">First window</text>
+<text x="332" y="284" class="ratio" style="animation-delay:0.360s" text-anchor="middle" fill="#ff906d" font-size="28">1.00×</text>
+<rect x="253" y="298" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.000s" x="253" y="298" width="51.140" height="10" rx="5" fill="#ff906d"/>
+<text x="526" y="284" class="ratio" style="animation-delay:0.415s" text-anchor="middle" fill="#fff9f3" font-size="28">0.99×</text>
+<rect x="447" y="298" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.055s" x="447" y="298" width="50.464" height="10" rx="5" fill="#fff9f3"/>
+<text x="720" y="284" class="ratio" style="animation-delay:0.470s" text-anchor="middle" fill="#fff9f3" font-size="28">3.09×</text>
+<rect x="641" y="298" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.110s" x="641" y="298" width="158.000" height="10" rx="5" fill="#fff9f3"/>
+<text x="34" y="366" font-size="26" font-weight="400">First covers</text>
+<text x="332" y="358" class="ratio" style="animation-delay:0.402s" text-anchor="middle" fill="#ff906d" font-size="28">1.00×</text>
+<rect x="253" y="372" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.042s" x="253" y="372" width="19.550" height="10" rx="5" fill="#ff906d"/>
+<text x="526" y="358" class="ratio" style="animation-delay:0.457s" text-anchor="middle" fill="#fff9f3" font-size="28">5.65×</text>
+<rect x="447" y="372" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.097s" x="447" y="372" width="110.381" height="10" rx="5" fill="#fff9f3"/>
+<text x="720" y="358" class="ratio" style="animation-delay:0.512s" text-anchor="middle" fill="#fff9f3" font-size="28">8.08×</text>
+<rect x="641" y="372" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.152s" x="641" y="372" width="158.000" height="10" rx="5" fill="#fff9f3"/>
+<path d="M34 405h772" stroke="#42414b"/><text x="34" y="451" fill="#c6c1cd" font-size="28">On disk</text>
+<text x="34" y="514" font-size="26" font-weight="400">App + decoder</text>
+<text x="332" y="506" class="ratio" style="animation-delay:0.487s" text-anchor="middle" fill="#ff906d" font-size="28">1.00×</text>
+<rect x="253" y="520" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.127s" x="253" y="520" width="20.004" height="10" rx="5" fill="#ff906d"/>
+<text x="526" y="506" class="ratio" style="animation-delay:0.542s" text-anchor="middle" fill="#fff9f3" font-size="28">1.07×</text>
+<rect x="447" y="520" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.182s" x="447" y="520" width="21.482" height="10" rx="5" fill="#fff9f3"/>
+<text x="720" y="506" class="ratio" style="animation-delay:0.597s" text-anchor="middle" fill="#fff9f3" font-size="28">7.90×</text>
+<rect x="641" y="520" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.237s" x="641" y="520" width="158.000" height="10" rx="5" fill="#fff9f3"/>
+<path d="M34 553h772" stroke="#42414b"/><text x="34" y="599" fill="#c6c1cd" font-size="28">Playing in the foreground</text>
+<text x="34" y="662" font-size="26" font-weight="400">Private RAM</text>
+<text x="332" y="654" class="ratio" style="animation-delay:0.571s" text-anchor="middle" fill="#ff906d" font-size="28">1.00×</text>
+<rect x="253" y="668" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.211s" x="253" y="668" width="13.954" height="10" rx="5" fill="#ff906d"/>
+<text x="526" y="654" class="ratio" style="animation-delay:0.626s" text-anchor="middle" fill="#fff9f3" font-size="28">1.77×</text>
+<rect x="447" y="668" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.266s" x="447" y="668" width="24.652" height="10" rx="5" fill="#fff9f3"/>
+<text x="720" y="654" class="ratio" style="animation-delay:0.681s" text-anchor="middle" fill="#fff9f3" font-size="28">11.32×</text>
+<rect x="641" y="668" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.321s" x="641" y="668" width="158.000" height="10" rx="5" fill="#fff9f3"/>
+<text x="34" y="736" font-size="26" font-weight="400">CPU</text>
+<text x="332" y="728" class="ratio" style="animation-delay:0.613s" text-anchor="middle" fill="#ff906d" font-size="28">1.00×</text>
+<rect x="253" y="742" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.253s" x="253" y="742" width="101.967" height="10" rx="5" fill="#ff906d"/>
+<text x="526" y="728" class="ratio" style="animation-delay:0.668s" text-anchor="middle" fill="#fff9f3" font-size="28">0.57×</text>
+<rect x="447" y="742" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.308s" x="447" y="742" width="57.783" height="10" rx="5" fill="#fff9f3"/>
+<text x="720" y="728" class="ratio" style="animation-delay:0.723s" text-anchor="middle" fill="#fff9f3" font-size="28">1.55×</text>
+<rect x="641" y="742" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.363s" x="641" y="742" width="158.000" height="10" rx="5" fill="#fff9f3"/>
+<text x="34" y="810" font-size="26" font-weight="400">GPU</text>
+<text x="332" y="802" class="ratio" style="animation-delay:0.655s" text-anchor="middle" fill="#ff906d" font-size="28">1.00×</text>
+<rect x="253" y="816" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.295s" x="253" y="816" width="88.774" height="10" rx="5" fill="#ff906d"/>
+<text x="526" y="802" class="ratio" style="animation-delay:0.710s" text-anchor="middle" fill="#fff9f3" font-size="28">0.35×</text>
+<rect x="447" y="816" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.350s" x="447" y="816" width="31.121" height="10" rx="5" fill="#fff9f3"/>
+<text x="720" y="802" class="ratio" style="animation-delay:0.765s" text-anchor="middle" fill="#fff9f3" font-size="28">1.78×</text>
+<rect x="641" y="816" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.405s" x="641" y="816" width="158.000" height="10" rx="5" fill="#fff9f3"/>
+<path d="M34 849h772" stroke="#42414b"/><text x="34" y="895" fill="#c6c1cd" font-size="28">Playing while minimized</text>
+<text x="34" y="958" font-size="26" font-weight="400">RAM · 1</text>
+<text x="332" y="950" class="ratio" style="animation-delay:0.740s" text-anchor="middle" fill="#ff906d" font-size="28">1.00×</text>
+<rect x="253" y="964" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.380s" x="253" y="964" width="11.544" height="10" rx="5" fill="#ff906d"/>
+<text x="526" y="950" class="ratio" style="animation-delay:0.795s" text-anchor="middle" fill="#fff9f3" font-size="28">2.19×</text>
+<rect x="447" y="964" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.435s" x="447" y="964" width="25.332" height="10" rx="5" fill="#fff9f3"/>
+<text x="720" y="950" class="ratio" style="animation-delay:0.850s" text-anchor="middle" fill="#fff9f3" font-size="28">13.69×</text>
+<rect x="641" y="964" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.490s" x="641" y="964" width="158.000" height="10" rx="5" fill="#fff9f3"/>
+<text x="34" y="1032" font-size="26" font-weight="400">CPU · 1</text>
+<text x="332" y="1024" class="ratio" style="animation-delay:0.782s" text-anchor="middle" fill="#ff906d" font-size="28">0.2018%</text>
+<rect x="253" y="1038" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.422s" x="253" y="1038" width="6.395" height="10" rx="5" fill="#ff906d"/>
+<text x="526" y="1024" class="ratio" style="animation-delay:0.837s" text-anchor="middle" fill="#fff9f3" font-size="28">0.1823%</text>
+<rect x="447" y="1038" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.477s" x="447" y="1038" width="5.776" height="10" rx="5" fill="#fff9f3"/>
+<text x="720" y="1024" class="ratio" style="animation-delay:0.892s" text-anchor="middle" fill="#fff9f3" font-size="28">4.9863%</text>
+<rect x="641" y="1038" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.532s" x="641" y="1038" width="158.000" height="10" rx="5" fill="#fff9f3"/>
+<text x="34" y="1106" font-size="26" font-weight="400">RAM · 2</text>
+<text x="332" y="1098" class="ratio" style="animation-delay:0.824s" text-anchor="middle" fill="#ff906d" font-size="28">1.00×</text>
+<rect x="253" y="1112" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.464s" x="253" y="1112" width="11.821" height="10" rx="5" fill="#ff906d"/>
+<text x="526" y="1098" class="ratio" style="animation-delay:0.879s" text-anchor="middle" fill="#fff9f3" font-size="28">2.64×</text>
+<rect x="447" y="1112" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.519s" x="447" y="1112" width="31.262" height="10" rx="5" fill="#fff9f3"/>
+<text x="720" y="1098" class="ratio" style="animation-delay:0.934s" text-anchor="middle" fill="#fff9f3" font-size="28">13.37×</text>
+<rect x="641" y="1112" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.574s" x="641" y="1112" width="158.000" height="10" rx="5" fill="#fff9f3"/>
+<text x="34" y="1180" font-size="26" font-weight="400">CPU · 2</text>
+<text x="332" y="1172" class="ratio" style="animation-delay:0.866s" text-anchor="middle" fill="#ff906d" font-size="28">0.1367%</text>
+<rect x="253" y="1186" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.506s" x="253" y="1186" width="4.071" height="10" rx="5" fill="#ff906d"/>
+<text x="526" y="1172" class="ratio" style="animation-delay:0.921s" text-anchor="middle" fill="#fff9f3" font-size="28">0.0586%</text>
+<rect x="447" y="1186" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.561s" x="447" y="1186" width="1.745" height="10" rx="5" fill="#fff9f3"/>
+<text x="720" y="1172" class="ratio" style="animation-delay:0.976s" text-anchor="middle" fill="#fff9f3" font-size="28">5.3062%</text>
+<rect x="641" y="1186" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.616s" x="641" y="1186" width="158.000" height="10" rx="5" fill="#fff9f3"/>
+<path d="M34 1219h772" stroke="#42414b"/><text x="34" y="1265" fill="#c6c1cd" font-size="28">Paused while minimized</text>
+<text x="34" y="1328" font-size="26" font-weight="400">RAM · 1</text>
+<text x="332" y="1320" class="ratio" style="animation-delay:0.951s" text-anchor="middle" fill="#ff906d" font-size="28">1.00×</text>
+<rect x="253" y="1334" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.591s" x="253" y="1334" width="12.257" height="10" rx="5" fill="#ff906d"/>
+<text x="526" y="1320" class="ratio" style="animation-delay:1.006s" text-anchor="middle" fill="#fff9f3" font-size="28">2.19×</text>
+<rect x="447" y="1334" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.646s" x="447" y="1334" width="26.863" height="10" rx="5" fill="#fff9f3"/>
+<text x="720" y="1320" class="ratio" style="animation-delay:1.061s" text-anchor="middle" fill="#fff9f3" font-size="28">12.89×</text>
+<rect x="641" y="1334" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.701s" x="641" y="1334" width="158.000" height="10" rx="5" fill="#fff9f3"/>
+<text x="34" y="1402" font-size="26" font-weight="400">CPU · 1</text>
+<text x="332" y="1394" class="ratio" style="animation-delay:0.993s" text-anchor="middle" fill="#ff906d" font-size="28">0.0195%</text>
+<rect x="253" y="1408" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.633s" x="253" y="1408" width="0.660" height="10" rx="5" fill="#ff906d"/>
+<text x="526" y="1394" class="ratio" style="animation-delay:1.048s" text-anchor="middle" fill="#fff9f3" font-size="28">0.0195%</text>
+<rect x="447" y="1408" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.688s" x="447" y="1408" width="0.660" height="10" rx="5" fill="#fff9f3"/>
+<text x="720" y="1394" class="ratio" style="animation-delay:1.103s" text-anchor="middle" fill="#fff9f3" font-size="28">4.6759%</text>
+<rect x="641" y="1408" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.743s" x="641" y="1408" width="158.000" height="10" rx="5" fill="#fff9f3"/>
+<text x="34" y="1476" font-size="26" font-weight="400">RAM · 2</text>
+<text x="332" y="1468" class="ratio" style="animation-delay:1.035s" text-anchor="middle" fill="#ff906d" font-size="28">1.00×</text>
+<rect x="253" y="1482" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.675s" x="253" y="1482" width="11.736" height="10" rx="5" fill="#ff906d"/>
+<text x="526" y="1468" class="ratio" style="animation-delay:1.090s" text-anchor="middle" fill="#fff9f3" font-size="28">2.65×</text>
+<rect x="447" y="1482" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.730s" x="447" y="1482" width="31.087" height="10" rx="5" fill="#fff9f3"/>
+<text x="720" y="1468" class="ratio" style="animation-delay:1.145s" text-anchor="middle" fill="#fff9f3" font-size="28">13.46×</text>
+<rect x="641" y="1482" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.785s" x="641" y="1482" width="158.000" height="10" rx="5" fill="#fff9f3"/>
+<text x="34" y="1550" font-size="26" font-weight="400">CPU · 2</text>
+<text x="332" y="1542" class="ratio" style="animation-delay:1.077s" text-anchor="middle" fill="#ff906d" font-size="28">0.0195%</text>
+<rect x="253" y="1556" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.717s" x="253" y="1556" width="0.579" height="10" rx="5" fill="#ff906d"/>
+<text x="526" y="1542" class="ratio" style="animation-delay:1.132s" text-anchor="middle" fill="#fff9f3" font-size="28">0.0000%</text>
+<rect x="447" y="1556" width="158" height="10" rx="5" fill="#34333d"/>
+<text x="720" y="1542" class="ratio" style="animation-delay:1.187s" text-anchor="middle" fill="#fff9f3" font-size="28">5.3255%</text>
+<rect x="641" y="1556" width="158" height="10" rx="5" fill="#34333d"/>
+<rect class="bar" style="animation-delay:0.827s" x="641" y="1556" width="158.000" height="10" rx="5" fill="#fff9f3"/>
+<text x="34" y="1613" fill="#d2cdd8" font-size="24" font-weight="400">1 and 2 mark separate runs. CPU near zero is shown in %.</text></g></svg>
