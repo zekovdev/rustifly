@@ -1010,22 +1010,7 @@ mod tests {
 
     #[test]
     fn large_libraries_rank_every_song_but_copy_only_a_shortlist() {
-        let root = std::env::temp_dir().join(format!("rustifly-dj-library-{}", std::process::id()));
-        let mut app = App::new(
-            &crate::backend::Waker::default(),
-            crate::paths::AppDirs {
-                config: root.join("config"),
-                state: root.join("state"),
-                cache: root.join("cache"),
-            },
-            crate::settings::Settings::default(),
-            crate::app::AppOptions {
-                media_controls: false,
-                restore_sign_in: false,
-                tray: false,
-                autostart: false,
-            },
-        );
+        let mut app = App::isolated_test(&crate::backend::Waker::default(), "dj-library");
         app.backend.shutdown();
         for n in 0..50_000 {
             app.library

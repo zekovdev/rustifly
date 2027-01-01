@@ -2258,6 +2258,8 @@ struct Worker {
     /// The user asked to set up playback and the saved grant is being tried
     /// first. Only Spotify rejecting it opens the browser.
     authorize_if_rejected: bool,
+    #[cfg(test)]
+    test_profile: Option<tempfile::TempDir>,
 }
 
 /// A failed Connect probe setup must still reconcile departed provisional rows.
@@ -2397,6 +2399,8 @@ impl Worker {
             engine_retry_generation: 0,
             engine_retry_quiet: false,
             authorize_if_rejected: false,
+            #[cfg(test)]
+            test_profile: None,
         }
     }
 
@@ -8608,7 +8612,6 @@ mod authorization_tests {
             .dirs
             .account_playlist_cache_dir("alice")
             .join("mix.json");
-        let root = worker.dirs.cache.parent().unwrap().to_path_buf();
         let lock = playlist_cache_lock(&path).unwrap();
         let (commands, receiver) = mpsc::unbounded_channel();
         commands
@@ -8625,6 +8628,8 @@ mod authorization_tests {
             .send(Command::AudioCacheClearFinished(Ok(Default::default())))
             .unwrap();
         commands.send(Command::Shutdown).unwrap();
+        // Cache assertions run after the worker thread has exited.
+        let _profile = worker.test_profile.take().unwrap();
         let thread = std::thread::spawn(move || runtime.block_on(worker.run(receiver)));
 
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -8646,7 +8651,6 @@ mod authorization_tests {
             "a pending disk write blocked the command loop"
         );
         assert_eq!(read_playlist_manifest(&path).unwrap().snapshot, "old");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Signing out removes every account's cached library: playlist pages,
@@ -8659,7 +8663,6 @@ mod authorization_tests {
             .api
             .install(ApiSource::Shared, AccountId::new("alice"))
             .unwrap();
-        let root = worker.dirs.cache.parent().unwrap().to_path_buf();
         let others = [
             worker.dirs.library_cache_file("alice"),
             worker.dirs.home_cache_file("alice"),
@@ -8693,6 +8696,8 @@ mod authorization_tests {
             .unwrap();
         commands.send(Command::SignOut).unwrap();
         commands.send(Command::Shutdown).unwrap();
+        // Cache assertions run after the worker thread has exited.
+        let _profile = worker.test_profile.take().unwrap();
         let thread = std::thread::spawn(move || runtime.block_on(worker.run(receiver)));
         std::thread::sleep(Duration::from_millis(200));
         drop(lock);
@@ -8701,7 +8706,6 @@ mod authorization_tests {
         for dir in &dirs {
             assert!(!dir.exists(), "{} was left behind", dir.display());
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// The account caches go in command order: an account that signs in
@@ -8710,18 +8714,11 @@ mod authorization_tests {
     #[test]
     fn a_sign_in_right_after_sign_out_keeps_its_caches() {
         let (runtime, mut worker, events) = worker("sign-out-then-sign-in");
-        struct TestRoot(std::path::PathBuf);
-        impl Drop for TestRoot {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
         worker
             .api
             .install(ApiSource::Shared, AccountId::new("alice"))
             .unwrap();
         let api = worker.api.clone();
-        let _cleanup = TestRoot(worker.dirs.cache.parent().unwrap().to_path_buf());
         let theirs = [
             worker.dirs.library_cache_file("alice"),
             worker.dirs.home_cache_file("alice"),
@@ -8751,6 +8748,8 @@ mod authorization_tests {
             })
             .unwrap();
         commands.send(Command::SignOut).unwrap();
+        // Cache assertions run after the worker thread has exited.
+        let _profile = worker.test_profile.take().unwrap();
         let thread = std::thread::spawn(move || runtime.block_on(worker.run(receiver)));
         let deadline = Instant::now() + Duration::from_secs(5);
         let signed_out = loop {
@@ -8815,7 +8814,6 @@ mod authorization_tests {
             .dirs
             .account_playlist_cache_dir("alice")
             .join("mix.json");
-        let root = worker.dirs.cache.parent().unwrap().to_path_buf();
         let lock = playlist_cache_lock(&path).unwrap();
         let (commands, receiver) = mpsc::unbounded_channel();
         for generation in 0..4 {
@@ -8834,6 +8832,8 @@ mod authorization_tests {
             .send(Command::AudioCacheClearFinished(Ok(Default::default())))
             .unwrap();
         commands.send(Command::Shutdown).unwrap();
+        // Cache assertions run after the worker thread has exited.
+        let _profile = worker.test_profile.take().unwrap();
         let thread = std::thread::spawn(move || runtime.block_on(worker.run(receiver)));
 
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -8857,7 +8857,6 @@ mod authorization_tests {
             "cache writes blocked the command loop"
         );
         assert!(rejected >= 2, "only one write may wait behind the writer");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -9868,9 +9867,11 @@ mod authorization_tests {
             .enable_all()
             .build()
             .unwrap();
-        let root =
-            std::env::temp_dir().join(format!("rustifly-auth-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let profile = tempfile::Builder::new()
+            .prefix(&format!("rustifly-auth-{name}-"))
+            .tempdir()
+            .unwrap();
+        let root = profile.path();
         let dirs = AppDirs {
             config: root.join("config"),
             state: root.join("state"),
@@ -9888,7 +9889,7 @@ mod authorization_tests {
         let art = ArtLoader::new(http.clone(), runtime.handle().clone(), dirs.art_cache_dir());
         let (sender, events) = std::sync::mpsc::channel();
         let (commands, _) = mpsc::unbounded_channel();
-        let worker = Worker::new(
+        let mut worker = Worker::new(
             dirs,
             config,
             Some("personal".into()),
@@ -9899,6 +9900,7 @@ mod authorization_tests {
             commands,
             Waker::default(),
         );
+        worker.test_profile = Some(profile);
         (runtime, worker, events)
     }
 

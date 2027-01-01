@@ -2069,27 +2069,11 @@ pub(crate) mod tests {
     use std::sync::Arc;
 
     fn accessible_app(name: &str) -> (egui::Context, App) {
-        let root =
-            std::env::temp_dir().join(format!("rustifly-a11y-{name}-{}", std::process::id()));
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let waker = crate::backend::Waker::default();
         waker.attach(&ctx);
-        let mut app = App::new(
-            &waker,
-            AppDirs {
-                config: root.join("config"),
-                state: root.join("state"),
-                cache: root.join("cache"),
-            },
-            Settings::default(),
-            AppOptions {
-                media_controls: false,
-                restore_sign_in: false,
-                tray: false,
-                autostart: false,
-            },
-        );
+        let mut app = App::isolated_test(&waker, name);
         app.attach(&ctx);
         populate(&mut app);
         // These frames never advance the clock or take pictures.
@@ -8957,26 +8941,10 @@ pub(crate) mod tests {
     /// A toast is wide enough to avoid wrapping every word.
     #[test]
     fn a_toast_is_wide_enough_to_read() {
-        let root = std::env::temp_dir().join(format!("rustifly-toast-test-{}", std::process::id()));
-        let dirs = AppDirs {
-            config: root.join("config"),
-            state: root.join("state"),
-            cache: root.join("cache"),
-        };
         let ctx = egui::Context::default();
         let waker = crate::backend::Waker::default();
         waker.attach(&ctx);
-        let mut app = App::new(
-            &waker,
-            dirs,
-            Settings::default(),
-            AppOptions {
-                media_controls: false,
-                restore_sign_in: false,
-                tray: false,
-                autostart: false,
-            },
-        );
+        let mut app = App::isolated_test(&waker, "a_toast_is_wide_enough_to_read");
         app.attach(&ctx);
         populate(&mut app);
         let input = egui::RawInput {
@@ -9062,27 +9030,10 @@ pub(crate) mod tests {
     /// Done button somewhere past the edge of the screen.
     #[test]
     fn the_shortcuts_dialog_fits_a_small_window() {
-        let root =
-            std::env::temp_dir().join(format!("rustifly-shortcuts-test-{}", std::process::id()));
-        let dirs = AppDirs {
-            config: root.join("config"),
-            state: root.join("state"),
-            cache: root.join("cache"),
-        };
         let ctx = egui::Context::default();
         let waker = crate::backend::Waker::default();
         waker.attach(&ctx);
-        let mut app = App::new(
-            &waker,
-            dirs,
-            Settings::default(),
-            AppOptions {
-                media_controls: false,
-                restore_sign_in: false,
-                tray: false,
-                autostart: false,
-            },
-        );
+        let mut app = App::isolated_test(&waker, "the_shortcuts_dialog_fits_a_small_window");
         app.attach(&ctx);
         populate(&mut app);
         app.dialog = Some(Dialog::Shortcuts);
@@ -9256,27 +9207,11 @@ pub(crate) mod tests {
     /// Rule: side-panel headers stay on one line at their narrowest width.
     #[test]
     fn the_narrowest_panels_keep_their_headers_on_one_row() {
-        let root =
-            std::env::temp_dir().join(format!("rustifly-queue-header-test-{}", std::process::id()));
-        let dirs = AppDirs {
-            config: root.join("config"),
-            state: root.join("state"),
-            cache: root.join("cache"),
-        };
         let ctx = egui::Context::default();
         let waker = crate::backend::Waker::default();
         waker.attach(&ctx);
-        let mut app = App::new(
-            &waker,
-            dirs,
-            Settings::default(),
-            AppOptions {
-                media_controls: false,
-                restore_sign_in: false,
-                tray: false,
-                autostart: false,
-            },
-        );
+        let mut app =
+            App::isolated_test(&waker, "the_narrowest_panels_keep_their_headers_on_one_row");
         app.attach(&ctx);
         populate(&mut app);
         app.settings.queue_width = crate::theme::SIDE_PANEL_MIN_WIDTH;
@@ -9351,27 +9286,10 @@ pub(crate) mod tests {
     /// With nothing reported, the row is not drawn.
     #[test]
     fn the_queue_names_where_the_song_plays_from() {
-        let root =
-            std::env::temp_dir().join(format!("rustifly-playing-from-test-{}", std::process::id()));
-        let dirs = AppDirs {
-            config: root.join("config"),
-            state: root.join("state"),
-            cache: root.join("cache"),
-        };
         let ctx = egui::Context::default();
         let waker = crate::backend::Waker::default();
         waker.attach(&ctx);
-        let mut app = App::new(
-            &waker,
-            dirs,
-            Settings::default(),
-            AppOptions {
-                media_controls: false,
-                restore_sign_in: false,
-                tray: false,
-                autostart: false,
-            },
-        );
+        let mut app = App::isolated_test(&waker, "the_queue_names_where_the_song_plays_from");
         app.attach(&ctx);
         populate(&mut app);
         app.show_queue_panel = true;
@@ -9626,26 +9544,11 @@ pub(crate) mod tests {
 
     #[test]
     fn fullscreen_lyrics_highlight_preserves_line_layout() {
-        let root =
-            std::env::temp_dir().join(format!("rustifly-lyrics-layout-{}", std::process::id()));
         let ctx = egui::Context::default();
         let waker = crate::backend::Waker::default();
         waker.attach(&ctx);
-        let mut app = App::new(
-            &waker,
-            AppDirs {
-                config: root.join("config"),
-                state: root.join("state"),
-                cache: root.join("cache"),
-            },
-            Settings::default(),
-            AppOptions {
-                media_controls: false,
-                restore_sign_in: false,
-                tray: false,
-                autostart: false,
-            },
-        );
+        let mut app =
+            App::isolated_test(&waker, "fullscreen_lyrics_highlight_preserves_line_layout");
         app.attach(&ctx);
         populate(&mut app);
         app.show_lyrics_panel = true;

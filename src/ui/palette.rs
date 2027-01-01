@@ -920,28 +920,9 @@ fn heading_height(ui: &egui::Ui) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::AppOptions;
-    use crate::paths::AppDirs;
-    use crate::settings::Settings;
 
     fn app(name: &str) -> App {
-        let root =
-            std::env::temp_dir().join(format!("rustifly-palette-{name}-{}", std::process::id()));
-        let mut app = App::new(
-            &crate::backend::Waker::default(),
-            AppDirs {
-                config: root.join("config"),
-                state: root.join("state"),
-                cache: root.join("cache"),
-            },
-            Settings::default(),
-            AppOptions {
-                media_controls: false,
-                restore_sign_in: false,
-                tray: false,
-                autostart: false,
-            },
-        );
+        let mut app = App::isolated_test(&crate::backend::Waker::default(), name);
         crate::demo::populate(&mut app);
         app
     }
@@ -1215,21 +1196,7 @@ mod tests {
         let ctx = egui::Context::default();
         let waker = crate::backend::Waker::default();
         waker.attach(&ctx);
-        let mut app = App::new(
-            &waker,
-            AppDirs {
-                config: std::env::temp_dir().join(format!("rustifly-palette-{name}-c")),
-                state: std::env::temp_dir().join(format!("rustifly-palette-{name}-s")),
-                cache: std::env::temp_dir().join(format!("rustifly-palette-{name}-a")),
-            },
-            Settings::default(),
-            AppOptions {
-                media_controls: false,
-                restore_sign_in: false,
-                tray: false,
-                autostart: false,
-            },
-        );
+        let mut app = App::isolated_test(&waker, name);
         app.attach(&ctx);
         crate::demo::populate(&mut app);
         app.reveal_theme_changes = false;

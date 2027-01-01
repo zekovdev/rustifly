@@ -4848,10 +4848,8 @@ pub fn copyable_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{App, AppOptions};
+    use crate::app::App;
     use crate::model::{Action, Page};
-    use crate::paths::AppDirs;
-    use crate::settings::Settings;
 
     /// Covers are fetched two screens past the rows on screen each way,
     /// nearest last, and never for a row wholly on screen or past the list.
@@ -5226,29 +5224,7 @@ mod tests {
     }
 
     fn test_app() -> App {
-        let root = std::env::temp_dir().join(format!(
-            "rustifly-virtual-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
-        App::new(
-            &crate::backend::Waker::default(),
-            AppDirs {
-                config: root.join("config"),
-                state: root.join("state"),
-                cache: root.join("cache"),
-            },
-            Settings::default(),
-            AppOptions {
-                media_controls: false,
-                restore_sign_in: false,
-                tray: false,
-                autostart: false,
-            },
-        )
+        App::isolated_test(&crate::backend::Waker::default(), "widgets")
     }
 
     fn run_on(

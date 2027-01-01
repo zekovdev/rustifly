@@ -2585,23 +2585,7 @@ mod ordering_tests {
     /// Create an isolated demo application with deliberately nonalphabetical rows
     /// and known recent plays so ordering tests can distinguish each sort mode.
     fn app(name: &str) -> App {
-        let root =
-            std::env::temp_dir().join(format!("rustifly-order-{name}-{}", std::process::id()));
-        let mut app = App::new(
-            &crate::backend::Waker::default(),
-            crate::paths::AppDirs {
-                config: root.join("config"),
-                state: root.join("state"),
-                cache: root.join("cache"),
-            },
-            Settings::default(),
-            crate::app::AppOptions {
-                media_controls: false,
-                restore_sign_in: false,
-                tray: false,
-                autostart: false,
-            },
-        );
+        let mut app = App::isolated_test(&crate::backend::Waker::default(), name);
         crate::demo::populate(&mut app);
         app.library.playlists = Loadable::Loaded(
             [

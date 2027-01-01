@@ -255,6 +255,7 @@ cc = { version = "1", optional = true }
 fastframe-i18n = { git = "https://github.com/crmne/fastframe", rev = "efeb8a9e03af6c82b6d2220e87515e6b378279dd", features = ["build"] }
 
 [dev-dependencies]
+tempfile = "3"
 # Checks that every catalog covers the template and keeps its placeholders.
 polib = "0.3"
 # Run connection-deadline regressions with a virtual clock.

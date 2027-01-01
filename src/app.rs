@@ -1053,7 +1053,10 @@ pub struct App {
     /// Local play history. See [`crate::history`].
     pub plays: crate::history::History,
     /// Writes settings, session and history off the UI thread.
+    #[cfg(not(test))]
     files: fastframe_file::Writer,
+    #[cfg(test)]
+    files: TestWriter,
     /// Current track timing used to decide when a play counts.
     listening: Option<Listening>,
     pub recents: crate::model::CursorList<crate::api::models::PlayHistory>,
@@ -1478,6 +1481,9 @@ pub struct App {
     /// The window's pixels per point when it last drew, so artwork chosen
     /// away from the drawing code fits the display it lands on.
     pub pixels_per_point: f32,
+    // Last so the backend and its open files drop before the fixture.
+    #[cfg(test)]
+    test_profile: Option<tempfile::TempDir>,
 }
 
 /// How many plays the Home shelf asks for: it shows sixteen cards.
@@ -1699,6 +1705,59 @@ fn link_recording(
         }
     }
     recording_uris.entry(key).or_default().insert(uri);
+}
+
+// Production flushes on quit. Tests usually drop their app directly. Letting
+// queued writes finish after TempDir drops could recreate the deleted profile.
+#[cfg(test)]
+struct TestWriter(fastframe_file::Writer);
+
+#[cfg(test)]
+impl std::ops::Deref for TestWriter {
+    type Target = fastframe_file::Writer;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestWriter {
+    fn drop(&mut self) {
+        self.0.flush(fastframe_file::FLUSH_TIMEOUT);
+    }
+}
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn isolated_test(waker: &Waker, name: &str) -> Self {
+        let label: String = name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .take(50)
+            .collect();
+        let profile = tempfile::Builder::new()
+            .prefix(&format!("rustifly-{label}-"))
+            .tempdir()
+            .unwrap();
+        let root = profile.path();
+        let mut app = Self::new(
+            waker,
+            AppDirs {
+                config: root.join("config"),
+                state: root.join("state"),
+                cache: root.join("cache"),
+            },
+            Settings::default(),
+            AppOptions {
+                media_controls: false,
+                restore_sign_in: false,
+                tray: false,
+                autostart: false,
+            },
+        );
+        app.test_profile = Some(profile);
+        app
+    }
 }
 
 impl App {
@@ -1987,7 +2046,10 @@ impl App {
             liked_recheck_at: None,
             home: HomeData::default(),
             plays,
+            #[cfg(not(test))]
             files: fastframe_file::Writer::new(),
+            #[cfg(test)]
+            files: TestWriter(fastframe_file::Writer::new()),
             listening: None,
             recents: crate::model::CursorList::default(),
             recents_view: std::sync::Arc::from([]),
@@ -2216,6 +2278,8 @@ impl App {
             #[cfg(any(test, feature = "demo"))]
             demo_settings_filter: None,
             pixels_per_point: 1.0,
+            #[cfg(test)]
+            test_profile: None,
         };
         app.local.volume = app.settings.volume;
         if app.settings.local_files_folder().is_some() {
@@ -32712,25 +32776,26 @@ mod tests {
         app.backend.shutdown();
     }
 
-    fn test_app(name: &str) -> App {
-        let root =
-            std::env::temp_dir().join(format!("rustifly-{name}-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let mut app = App::new(
-            &Waker::default(),
-            AppDirs {
-                config: root.join("config"),
-                state: root.join("state"),
-                cache: root.join("cache"),
-            },
-            Settings::default(),
-            AppOptions {
-                media_controls: false,
-                restore_sign_in: false,
-                tray: false,
-                autostart: false,
-            },
+    #[test]
+    fn temporary_profiles_are_unique_and_removed_on_drop() {
+        let first = test_app("profile-cleanup");
+        let second = test_app("profile-cleanup");
+        let root = first.dirs.cache.parent().unwrap().to_path_buf();
+        let other = second.dirs.cache.parent().unwrap().to_path_buf();
+        assert_ne!(root, other);
+        first.files.write(
+            &root.join("fixture"),
+            "fixture",
+            fastframe_file::Access::Default,
         );
+        drop(first);
+        assert!(!root.exists() && other.is_dir());
+        drop(second);
+        assert!(!other.exists());
+    }
+
+    fn test_app(name: &str) -> App {
+        let mut app = App::isolated_test(&Waker::default(), name);
         app.reveal_theme_changes = false;
         app
     }
@@ -35073,11 +35138,8 @@ mod tests {
     /// Closing and reopening restores queue rows and their manual split.
     #[test]
     fn the_queue_comes_back_after_a_restart() {
-        let root = std::env::temp_dir().join(format!(
-            "rustifly-queue-restart-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let profile = tempfile::tempdir().unwrap();
+        let root = profile.path();
         let dirs = AppDirs {
             config: root.join("config"),
             state: root.join("state"),
@@ -36276,32 +36338,9 @@ mod tests {
         );
     }
 
-    struct ArtworkTestRoot(std::path::PathBuf);
-
-    impl Drop for ArtworkTestRoot {
-        fn drop(&mut self) {
-            if self.0.parent() == Some(std::env::temp_dir().as_path())
-                && self
-                    .0
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("rustifly-volume-test-")
-            {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-    }
-
-    fn artwork_test_app() -> (ArtworkTestRoot, App) {
-        let app = headless_app();
-        let root = ArtworkTestRoot(app.dirs.cache.parent().unwrap().to_owned());
-        (root, app)
-    }
-
     #[test]
     fn artwork_io_clear_does_not_walk_the_directory_on_the_ui_thread() {
-        let (_root, mut app) = artwork_test_app();
+        let mut app = headless_app();
         let ctx = egui::Context::default();
         let art = app.dirs.art_cache_dir();
         std::fs::create_dir_all(&art).unwrap();
@@ -36327,7 +36366,7 @@ mod tests {
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn artwork_io_misses_do_not_probe_the_disk_on_the_ui_thread() {
-        let (_root, mut app) = artwork_test_app();
+        let mut app = headless_app();
         change_power(&app, |conditions| conditions.metered = true);
         let ctx = egui::Context::default();
         let before = crate::images::DISK_CALLS.get();
@@ -36344,7 +36383,7 @@ mod tests {
     #[test]
     fn artwork_io_existing_file_reaches_the_controls_then_clears() {
         use sha1::Digest;
-        let (_root, mut app) = artwork_test_app();
+        let mut app = headless_app();
         change_power(&app, |conditions| conditions.metered = true);
         let ctx = egui::Context::default();
         let url = "https://i.scdn.co/image/stored";
@@ -36950,26 +36989,7 @@ mod tests {
     }
 
     fn headless_app() -> App {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let root =
-            std::env::temp_dir().join(format!("rustifly-volume-test-{}-{id}", std::process::id()));
-        let dirs = AppDirs {
-            config: root.join("config"),
-            state: root.join("state"),
-            cache: root.join("cache"),
-        };
-        let mut app = App::new(
-            &Waker::default(),
-            dirs,
-            Settings::default(),
-            AppOptions {
-                media_controls: false,
-                restore_sign_in: false,
-                tray: false,
-                autostart: false,
-            },
-        );
+        let mut app = App::isolated_test(&Waker::default(), "volume");
         app.local_ready = true;
         app
     }
@@ -46392,9 +46412,6 @@ mod tests {
         app.remote = None;
         app.selected_device = None;
         app.plays = crate::history::History::default();
-        let state_dir =
-            std::env::temp_dir().join(format!("rustifly-repeat-history-{}", std::process::id()));
-        app.dirs.state = state_dir.clone();
         for sequence in [1, 2] {
             app.handle_local(LocalState {
                 connected: true,
@@ -46433,7 +46450,6 @@ mod tests {
             assert_eq!(app.plays.plays().len(), sequence as usize);
         }
         app.backend.shutdown();
-        let _ = std::fs::remove_dir_all(state_dir);
     }
 
     #[test]
@@ -46686,7 +46702,8 @@ mod tests {
 
     #[test]
     fn a_separate_legacy_password_cannot_be_rebound_by_saving_a_new_address() {
-        let seed = test_app("proxy-migration-separate");
+        let mut seed = test_app("proxy-migration-separate");
+        let _profile = seed.test_profile.take().unwrap();
         let dirs = seed.dirs.clone();
         drop(seed);
         std::fs::create_dir_all(&dirs.state).unwrap();

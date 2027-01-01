@@ -677,8 +677,8 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         theme::install(&ctx);
-        let root =
-            std::env::temp_dir().join(format!("rustifly-proxy-short-login-{}", std::process::id()));
+        let profile = tempfile::tempdir().unwrap();
+        let root = profile.path();
         let mut app = App::new(
             &Waker::default(),
             AppDirs {
