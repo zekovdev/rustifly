@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::api::models::{Artist, PlayableItem, pick_image};
+use crate::api::models::{Artist, PlayableItem, Playlist, pick_image};
 use crate::app::App;
 use crate::i18n::{Locale, gettext, ngettext, pgettext};
 use crate::model::{Action, DiscographyFilter, Loadable, Page, RowContext};
@@ -36,18 +36,39 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
             // liked songs it is in have loaded.
             let liked = app.liked_song_count_for_artist(&artist.id);
             let counted = app.liked_songs_counted();
-            if liked > 0
+            let show_liked = liked > 0
                 || (!counted
                     && page.top_tracks.get().is_some_and(|tracks| {
                         tracks
                             .iter()
                             .any(|track| app.is_saved(&track.uri) == Some(true))
-                    }))
-            {
-                liked_songs_row(app, ui, artist, counted.then_some(liked));
+                    }));
+            let playlist = app.this_is_playlist(&artist.uri);
+            if show_liked || playlist.is_some() {
+                let paired = show_liked && playlist.is_some() && ui.available_width() >= 436.0;
+                let width = if paired {
+                    ((ui.available_width() - 12.0) / 2.0).min(304.0)
+                } else {
+                    ui.available_width().min(440.0)
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(12.0, 4.0);
+                    if show_liked {
+                        artist_shortcut(
+                            app,
+                            ui,
+                            artist,
+                            width,
+                            Shortcut::Liked(counted.then_some(liked)),
+                        );
+                    }
+                    if let Some(playlist) = playlist.as_deref() {
+                        artist_shortcut(app, ui, artist, width, Shortcut::ThisIs(playlist));
+                    }
+                });
                 ui.add_space(20.0);
             }
-            // The same overview supplies both play counts and the upcoming release.
+            // One overview supplies play counts, This Is and the upcoming release.
             app.actions
                 .push(Action::RequestPlayCounts(artist.uri.clone()));
             // Popular.
@@ -591,17 +612,38 @@ fn artist_liked_count_label(locale: Locale, count: usize) -> String {
     .replace("{count}", &util::format_count(count as u64))
 }
 
-/// The way to the artist's liked songs. `count` is `None` while more of them
-/// may be waiting in Liked Songs that are not loaded.
-fn liked_songs_row(app: &mut App, ui: &mut egui::Ui, artist: &Artist, count: Option<usize>) {
+enum Shortcut<'a> {
+    /// The count is unknown until all liked songs have loaded.
+    Liked(Option<usize>),
+    ThisIs(&'a Playlist),
+}
+
+fn artist_shortcut(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    artist: &Artist,
+    width: f32,
+    shortcut: Shortcut<'_>,
+) {
     let palette = app.palette;
     let locale = app.locale;
-    let title = gettext(locale, "Liked Songs");
-    let subtitle = count.map(|count| artist_liked_count_label(locale, count));
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width().min(440.0), 64.0),
-        egui::Sense::click(),
-    );
+    let (title, subtitle, images, radius, icon) = match shortcut {
+        Shortcut::Liked(count) => (
+            gettext(locale, "Liked Songs"),
+            count.map(|count| artist_liked_count_label(locale, count)),
+            &artist.images,
+            24.0,
+            Icon::User,
+        ),
+        Shortcut::ThisIs(playlist) => (
+            std::borrow::Cow::Borrowed(playlist.name.as_str()),
+            Some(format!("{} • Spotify", gettext(locale, "Playlist"))),
+            &playlist.images,
+            crate::look::CORNER,
+            Icon::Music,
+        ),
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 64.0), egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::Role::Button,
@@ -612,32 +654,32 @@ fn liked_songs_row(app: &mut App, ui: &mut egui::Ui, artist: &Artist, count: Opt
             },
         )
     });
-    if response.gained_focus() {
-        response.scroll_to_me(None);
-    }
     theme::row_feedback(ui, &response, &palette, false);
+    theme::focus_ring(ui, &response);
     let avatar =
         egui::Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), egui::Vec2::splat(48.0));
     widgets::paint_cover(
         ui,
         &palette,
-        pick_image(&artist.images, app.art_px(48.0)),
+        pick_image(images, app.art_px(48.0)),
         avatar,
-        24.0,
-        Icon::User,
+        radius,
+        icon,
         Some(app.backend.art()),
     );
-    // Small heart badge in the avatar's bottom-right corner.
-    let badge_center = avatar.right_bottom() - egui::vec2(6.0, 6.0);
-    ui.painter()
-        .circle_filled(badge_center, 10.0, palette.accent);
-    theme::paint_icon(
-        ui,
-        Icon::HeartFilled,
-        egui::Rect::from_center_size(badge_center, egui::Vec2::splat(16.0)),
-        11.0,
-        palette.on_accent,
-    );
+    if matches!(shortcut, Shortcut::Liked(_)) {
+        // Small heart badge in the avatar's bottom-right corner.
+        let badge_center = avatar.right_bottom() - egui::vec2(6.0, 6.0);
+        ui.painter()
+            .circle_filled(badge_center, 10.0, palette.accent);
+        theme::paint_icon(
+            ui,
+            Icon::HeartFilled,
+            egui::Rect::from_center_size(badge_center, egui::Vec2::splat(16.0)),
+            11.0,
+            palette.on_accent,
+        );
+    }
     let left = avatar.right() + 14.0;
     let right = rect.right() - 12.0;
     let title_top = if subtitle.is_some() { 14.0 } else { 23.0 };
@@ -654,6 +696,9 @@ fn liked_songs_row(app: &mut App, ui: &mut egui::Ui, artist: &Artist, count: Opt
     ];
     for (text, y, font, color) in lines.into_iter().flatten() {
         let galley = widgets::ellipsized(ui, text, font, color, (right - left).max(1.0), 1);
+        if galley.elided && y == title_top {
+            response.clone().on_hover_text(text);
+        }
         let x = if galley.job.halign == egui::Align::RIGHT {
             right
         } else {
@@ -662,12 +707,19 @@ fn liked_songs_row(app: &mut App, ui: &mut egui::Ui, artist: &Artist, count: Opt
         ui.painter()
             .galley(egui::pos2(x, rect.top() + y), galley, color);
     }
-    if response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
-    {
-        app.actions
-            .push(Action::Open(Page::ArtistLikedSongs(artist.id.clone())));
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if let Shortcut::ThisIs(playlist) = shortcut {
+        crate::theme::menu()
+            .id(ui.make_persistent_id(("artist-playlist-menu", &playlist.uri)))
+            .show_context(&response, |ui| {
+                widgets::context_menu_items(ui, app, &playlist.uri, &playlist.name, None)
+            });
+    }
+    if response.clicked() {
+        app.actions.push(Action::Open(match shortcut {
+            Shortcut::Liked(_) => Page::ArtistLikedSongs(artist.id.clone()),
+            Shortcut::ThisIs(playlist) => Page::Playlist(playlist.id.clone()),
+        }));
     }
 }
 
@@ -829,8 +881,12 @@ fn artist_actions(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
     let palette = app.palette;
     let locale = app.locale;
     let following = app.is_saved(&artist.uri).unwrap_or(false);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = if ui.available_width() < 400.0 {
+            10.0
+        } else {
+            18.0
+        };
         if app.play_pending(&artist.uri) {
             theme::circle_spinner(
                 ui,
@@ -869,6 +925,20 @@ fn artist_actions(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
         .clicked()
         {
             app.actions.push(Action::ToggleSaved(artist.uri.clone()));
+        }
+        if util::station_uri(&artist.uri).is_some()
+            && ui
+                .add(
+                    fastframe_ui::Button::new(gettext(locale, "Radio").as_ref())
+                        .icon(Icon::Radio.image(egui::Color32::WHITE, 16.0))
+                        .size(fastframe_ui::Size::Medium)
+                        .style(&crate::look::FIRM),
+                )
+                .on_hover_text(gettext(locale, "Go to artist radio").into_owned())
+                .clicked()
+        {
+            app.actions
+                .push(Action::Open(Page::Radio(artist.uri.clone())));
         }
         let more = theme::icon_button(
             ui,

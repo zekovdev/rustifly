@@ -77,10 +77,16 @@ Rustifly uses separate credentials for Web API access and local playback:
    session's token and an already verified Web API grant. Albums are read once
    per run; artist overviews are revalidated after ten minutes while viewed. A
    failed first read leaves the column out; an artist refresh keeps previously
-   received counts visible. The artist query also carries the monthly listeners
-   shown on the artist page. The album query also says which of its songs this
-   account cannot play, and the album page greys them out: the Web API's album
-   songs, asked for without a market, never say.
+   received counts visible. The artist query also carries monthly listeners
+   and related playlists. The artist page shows **This Is [Artist]** when
+   the overview includes a matching Spotify editorial playlist. It keeps
+   the last successful match during a failed refresh and never searches
+   by title outside that artist's overview. **Radio** next to **Follow**
+   opens the same station as the artist menu.
+
+   The album query also says which songs this account cannot play, and the
+   album page greys them out. The Web API omits this information when the
+   request for album tracks doesn't specify a market.
 
    The **Listening activity** panel also needs this session. While the panel
    is open, and only then, the session reads Spotify's private

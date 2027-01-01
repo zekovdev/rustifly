@@ -481,10 +481,31 @@ pub fn populate(app: &mut App) {
         let plays = 1_348_772_019 / (index as u64 * 3 + 1) + index as u64 * 7_919;
         app.play_counts.insert(track.uri.clone(), plays);
     }
-    for uri in [album(0).uri, artist(0).uri] {
-        app.play_count_reads
-            .insert(uri, crate::app::PlayCountRead::Answered);
-    }
+    app.play_count_reads
+        .insert(album(0).uri, crate::app::PlayCountRead::Answered);
+    app.receive_play_counts(
+        artist(0).uri,
+        0,
+        Ok(crate::session_reads::PageMetadata {
+            play_counts: std::collections::HashMap::from([(
+                tracks[0].uri.clone(),
+                app.play_counts[&tracks[0].uri],
+            )]),
+            this_is: Some(std::sync::Arc::new(Playlist {
+                id: "this-is-bonobo".into(),
+                uri: "spotify:playlist:this-is-bonobo".into(),
+                name: "This Is Bonobo".into(),
+                images: image(4),
+                owner: Owner {
+                    id: Some("spotify".into()),
+                    display_name: Some("Spotify".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })),
+            ..Default::default()
+        }),
+    );
 
     // Show page.
     let mut show_page = ShowPage {
@@ -2691,6 +2712,44 @@ pub(crate) mod tests {
             .platform_output
             .accesskit_update
             .expect("screen-reader tree")
+    }
+
+    #[test]
+    fn artist_shortcuts_open_the_playlist_and_radio_without_starting_playback() {
+        let (ctx, mut app) = accessible_app("artist-shortcuts");
+        let playing_before = app.playing_context_uri();
+        let saved_before = app.saved.clone();
+        for (label, destination) in [
+            ("This Is Bonobo", Page::Playlist("this-is-bonobo".into())),
+            ("Radio", Page::Radio(artist(0).uri)),
+        ] {
+            app.open(Page::Artist(artist(0).id));
+            accessible_frame(&ctx, &mut app, vec![]);
+            let tree = accessible_frame(&ctx, &mut app, vec![]);
+            let button = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button
+                        && node.label().is_some_and(|text| text.starts_with(label))
+                })
+                .unwrap_or_else(|| panic!("missing artist shortcut: {label}"))
+                .0;
+            accessible_frame(
+                &ctx,
+                &mut app,
+                vec![accessible_action(
+                    button,
+                    egui::accesskit::Action::Click,
+                    None,
+                )],
+            );
+            assert_eq!(app.page(), &destination);
+            assert_eq!(app.playing_context_uri(), playing_before);
+            assert_eq!(app.saved, saved_before);
+            app.receive_play_counts(artist(0).uri, 0, Ok(Default::default()));
+        }
+        app.backend.shutdown();
     }
 
     #[test]

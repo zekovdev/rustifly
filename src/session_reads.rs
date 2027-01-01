@@ -392,11 +392,12 @@ pub struct PageMetadata {
     /// so it never says.
     pub unplayable: HashSet<String>,
     pub upcoming: Option<crate::prerelease::UpcomingRelease>,
+    pub this_is: Option<std::sync::Arc<Playlist>>,
 }
 
 /// Read song play counts and, for albums, which songs cannot play, and for
-/// artists, monthly listeners and the upcoming release. None of them is
-/// available through the Web API. Songs without counts are left out.
+/// artists, monthly listeners, the This Is playlist and the upcoming release.
+/// Songs without counts are left out.
 pub async fn page_metadata(
     session: &Session,
     web: &crate::api::ApiClient,
@@ -407,6 +408,7 @@ pub async fn page_metadata(
     let mut counts = HashMap::new();
     let mut unplayable = HashSet::new();
     let mut upcoming = None;
+    let mut this_is = None;
     match crate::util::uri_kind(uri) {
         Some("album") => {
             let mut offset = 0;
@@ -455,12 +457,19 @@ pub async fn page_metadata(
                 ),
                 "Spotify could not return this artist overview"
             );
-            upcoming = upcoming_release(
-                body.pointer("/data/artistUnion")
-                    .ok_or_else(|| anyhow::anyhow!("missing artist overview"))?,
-            );
-            let top = body
-                .pointer("/data/artistUnion/discography/topTracks")
+            let artist = body
+                .pointer("/data/artistUnion")
+                .ok_or_else(|| anyhow::anyhow!("missing artist overview"))?;
+            upcoming = upcoming_release(artist);
+            if artist
+                .get("uri")
+                .and_then(|v| v.as_str())
+                .is_none_or(|value| value == uri)
+            {
+                this_is = this_is_playlist(artist).map(std::sync::Arc::new);
+            }
+            let top = artist
+                .pointer("/discography/topTracks")
                 .ok_or_else(|| anyhow::anyhow!("Spotify answered without the popular songs"))?;
             play_counts_from(top, &mut counts);
             if let Some(listeners) = monthly_listeners(&body) {
@@ -473,7 +482,55 @@ pub async fn page_metadata(
         play_counts: counts,
         unplayable,
         upcoming,
+        this_is,
     })
+}
+
+/// Match only playlists Spotify has associated with this artist. An unrestricted
+/// title search would also find fan copies and artists with the same name.
+fn this_is_playlist(artist: &serde_json::Value) -> Option<Playlist> {
+    let name = artist.pointer("/profile/name")?.as_str()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let title = format!("This Is {name}");
+    let related = artist.get("relatedContent")?;
+    ["featuringV2", "discoveredOnV2", "featuring", "discoveredOn"]
+        .into_iter()
+        .filter_map(|key| related.get(key)?.get("items")?.as_array())
+        .flatten()
+        .find_map(|item| {
+            let data = item.get("data").unwrap_or(item);
+            let candidate = data.get("name")?.as_str()?.trim();
+            if !candidate.eq_ignore_ascii_case(&title) {
+                return None;
+            }
+            let mut playlist = crate::made_for_you::playlist_from_card(data)?;
+            if data
+                .get("id")
+                .and_then(|id| id.as_str())
+                .is_some_and(|id| id != playlist.id)
+            {
+                return None;
+            }
+            // Some overview cards give only a display name. In that case also
+            // require Spotify's editorial ID prefix, never just the name.
+            let owner_id = data.pointer("/ownerV2/data/id").and_then(|id| id.as_str());
+            if owner_id.is_some_and(|id| id != "spotify") {
+                return None;
+            }
+            if playlist.owner.uri.is_some() {
+                return playlist.owned_by_spotify().then_some(playlist);
+            }
+            if owner_id.is_none()
+                && !(playlist.owner.display_name.as_deref() == Some("Spotify")
+                    && playlist.id.starts_with("37i9dQZF1D"))
+            {
+                return None;
+            }
+            playlist.owner.id = Some("spotify".into());
+            Some(playlist)
+        })
 }
 
 /// An artist's upcoming release. One this app cannot read is logged and left
@@ -2676,6 +2733,50 @@ mod tests {
         assert!(super::upcoming_release(&artist).is_some());
         assert!(super::upcoming_release(&serde_json::json!({"preRelease": "odd"})).is_none());
         assert!(super::upcoming_release(&serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    fn this_is_uses_the_artists_editorial_playlist_and_skips_lookalikes() {
+        use serde_json::json;
+        let card = json!({
+            "__typename": "Playlist", "name": "This Is Bonobo",
+            "uri": "spotify:playlist:37i9dQZF1Dabcdefghijkl",
+            "ownerV2": {"data": {"name": "Spotify"}},
+            "images": {"items": [{"sources": [{"url": "https://example.org/cover"}]}]}
+        });
+        let mut fan = card.clone();
+        fan["ownerV2"]["data"]["uri"] = json!("spotify:user:fan");
+        let mut copy = card.clone();
+        copy["uri"] = json!("spotify:playlist:abcdefghijklmnopqrstuv");
+        let mut other = card.clone();
+        other["name"] = json!("This Is Bonobo & Friends");
+        let mut malformed = card.clone();
+        malformed["uri"] = json!("spotify:playlist:37i9dQZF1D");
+        let mut artist = json!({
+            "profile": {"name": "Bonobo"},
+            "relatedContent": {"discoveredOnV2": {"items": [
+                {"data":{"__typename":"GenericError"}}, {"data":fan}, {"data":copy},
+                {"data":other}, {"data":malformed}
+            ]}}
+        });
+        assert!(super::this_is_playlist(&artist).is_none());
+        artist["relatedContent"]["discoveredOnV2"]["items"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"data": card}));
+        let playlist = super::this_is_playlist(&artist).unwrap();
+        assert_eq!(playlist.id, "37i9dQZF1Dabcdefghijkl");
+        assert!(playlist.owned_by_spotify());
+        assert_eq!(playlist.images[0].url, "https://example.org/cover");
+        copy["ownerV2"]["data"]["uri"] = json!("spotify:user:spotify");
+        artist["relatedContent"] = json!({"featuringV2": {"items": [{"data": copy}]}});
+        assert_eq!(
+            super::this_is_playlist(&artist).unwrap().id,
+            "abcdefghijklmnopqrstuv"
+        );
+        artist["profile"]["name"] = json!("Another artist");
+        assert!(super::this_is_playlist(&artist).is_none());
+        assert!(super::this_is_playlist(&json!({})).is_none());
     }
 
     #[test]

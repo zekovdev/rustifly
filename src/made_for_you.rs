@@ -358,68 +358,65 @@ fn parse_page(body: serde_json::Value) -> Result<ShelfPage, ApiError> {
         count += items.items.len();
         total = total.and_then(|sum| items.total_count.map(|section_count| sum + section_count));
         for item in &items.items {
-            let Some(data) = item.pointer("/content/data") else {
-                continue;
-            };
-            if data.get("__typename").and_then(|value| value.as_str()) != Some("Playlist") {
-                continue;
+            if let Some(playlist) = item.pointer("/content/data").and_then(playlist_from_card) {
+                playlists.push(playlist);
             }
-            let Some(uri) = data.get("uri").and_then(|value| value.as_str()) else {
-                continue;
-            };
-            if uri == UNSUPPORTED_DJ_URI {
-                continue;
-            }
-            let Some(id) = uri
-                .strip_prefix("spotify:playlist:")
-                .filter(|id| id.len() == 22 && id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-            else {
-                continue;
-            };
-            let Some(name) = data.get("name").and_then(|value| value.as_str()) else {
-                continue;
-            };
-            let images = data
-                .pointer("/images/items")
-                .and_then(|items| items.as_array())
-                .into_iter()
-                .flatten()
-                .filter_map(|image| image.get("sources").and_then(|sources| sources.as_array()))
-                .flatten()
-                .filter_map(|source| serde_json::from_value::<Image>(source.clone()).ok())
-                .filter(|image| image.url.starts_with("https://"))
-                .collect();
-            let owner = data.pointer("/ownerV2/data");
-            let owner_uri = owner
-                .and_then(|owner| owner.get("uri"))
-                .and_then(|uri| uri.as_str());
-            playlists.push(Playlist {
-                id: id.into(),
-                uri: uri.into(),
-                name: name.into(),
-                description: data
-                    .get("description")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_owned),
-                images,
-                owner: Owner {
-                    id: owner_uri
-                        .and_then(|uri| uri.strip_prefix("spotify:user:"))
-                        .map(str::to_owned),
-                    uri: owner_uri.map(str::to_owned),
-                    display_name: owner
-                        .and_then(|owner| owner.get("name"))
-                        .and_then(|name| name.as_str())
-                        .map(str::to_owned),
-                },
-                ..Default::default()
-            });
         }
     }
     Ok(ShelfPage {
         playlists,
         count,
         total,
+    })
+}
+
+/// Playlist cards in Spotify's shelves and artist overview use the same format.
+pub(crate) fn playlist_from_card(data: &serde_json::Value) -> Option<Playlist> {
+    if data.get("__typename")?.as_str()? != "Playlist" {
+        return None;
+    }
+    let uri = data.get("uri")?.as_str()?;
+    if uri == UNSUPPORTED_DJ_URI {
+        return None;
+    }
+    let id = uri
+        .strip_prefix("spotify:playlist:")
+        .filter(|id| id.len() == 22 && id.bytes().all(|byte| byte.is_ascii_alphanumeric()))?;
+    let name = data.get("name")?.as_str()?;
+    let images = data
+        .pointer("/images/items")
+        .and_then(|items| items.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|image| image.get("sources").and_then(|sources| sources.as_array()))
+        .flatten()
+        .filter_map(|source| serde_json::from_value::<Image>(source.clone()).ok())
+        .filter(|image| image.url.starts_with("https://"))
+        .collect();
+    let owner = data.pointer("/ownerV2/data");
+    let owner_uri = owner
+        .and_then(|owner| owner.get("uri"))
+        .and_then(|uri| uri.as_str());
+    Some(Playlist {
+        id: id.into(),
+        uri: uri.into(),
+        name: name.into(),
+        description: data
+            .get("description")
+            .and_then(|value| value.as_str())
+            .map(str::to_owned),
+        images,
+        owner: Owner {
+            id: owner_uri
+                .and_then(|uri| uri.strip_prefix("spotify:user:"))
+                .map(str::to_owned),
+            uri: owner_uri.map(str::to_owned),
+            display_name: owner
+                .and_then(|owner| owner.get("name"))
+                .and_then(|name| name.as_str())
+                .map(str::to_owned),
+        },
+        ..Default::default()
     })
 }
 

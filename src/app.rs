@@ -675,6 +675,7 @@ const ARTIST_METADATA_REFRESH: Duration = Duration::from_secs(10 * 60);
 struct ArtistMetadataRead {
     received_at: Instant,
     has_counts: bool,
+    this_is: Option<std::sync::Arc<Playlist>>,
 }
 
 /// Frames painted closer together than this are a burst (scrolling, an
@@ -3626,6 +3627,12 @@ impl App {
                     .top_mixes
                     .get()
                     .and_then(|playlists| playlists.iter().find(|playlist| playlist.id == id))
+            })
+            .or_else(|| {
+                self.artist_metadata_reads
+                    .values()
+                    .filter_map(|read| read.this_is.as_deref())
+                    .find(|playlist| playlist.id == id)
             })
     }
 
@@ -8510,7 +8517,11 @@ impl App {
                 .is_some_and(|read| read.has_counts)
     }
 
-    fn receive_play_counts(
+    pub(crate) fn this_is_playlist(&self, artist_uri: &str) -> Option<std::sync::Arc<Playlist>> {
+        self.artist_metadata_reads.get(artist_uri)?.this_is.clone()
+    }
+
+    pub(crate) fn receive_play_counts(
         &mut self,
         uri: String,
         generation: u64,
@@ -8535,6 +8546,7 @@ impl App {
                 ArtistMetadataRead {
                     received_at: Instant::now(),
                     has_counts: songs,
+                    this_is: data.this_is.clone(),
                 },
             );
             if let Some(upcoming) = &data.upcoming {
@@ -38823,7 +38835,12 @@ mod tests {
                 },
                 ..Default::default()
             };
-            app.receive_play_counts(uri.into(), 0, Ok(data()));
+            let mut first = data();
+            first.this_is = Some(Arc::new(Playlist {
+                id: "artist-list".into(),
+                ..Default::default()
+            }));
+            app.receive_play_counts(uri.into(), 0, Ok(first));
             let completed = app.play_count_reads[uri];
             app.request_play_counts(uri);
             assert_eq!(app.play_count_reads[uri], completed);
@@ -38840,6 +38857,8 @@ mod tests {
             assert_eq!(app.play_count_reads[uri], PlayCountRead::Asked);
             app.receive_play_counts(uri.into(), 0, Err("offline".into()));
             app.request_play_counts(uri);
+            assert_eq!(app.this_is_playlist(uri).unwrap().id, "artist-list");
+            assert!(app.known_playlist("artist-list").is_some());
             assert!(matches!(
                 app.play_count_reads[uri],
                 PlayCountRead::Failed(_)
@@ -38857,6 +38876,8 @@ mod tests {
             replacement.upcoming =
                 crate::prerelease::UpcomingRelease::from_artist(&artist).unwrap();
             app.receive_play_counts(uri.into(), 0, Ok(replacement));
+            assert!(app.this_is_playlist(uri).is_none());
+            assert!(app.known_playlist("artist-list").is_none());
             assert_eq!(app.artist_prereleases[uri].name, "Hollowbody");
             app.request_play_counts(uri);
             assert_eq!(app.play_count_reads[uri], completed);
