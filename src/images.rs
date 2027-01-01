@@ -3197,10 +3197,11 @@ mod tests {
     /// header stays blurry for good.
     #[test]
     fn a_second_size_of_painted_artwork_is_still_made() {
+        // Drop the runtime and its pending pixel writes before the directory,
+        // including when the test times out.
+        let dir = tempfile::tempdir().unwrap();
         let runtime = artwork_test_runtime();
-        let dir = std::env::temp_dir().join(format!("rustifly-two-sizes-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let loader = artwork_test_loader(&runtime, dir.clone());
+        let loader = artwork_test_loader(&runtime, dir.path().to_owned());
         let ctx = egui::Context::default();
         ctx.add_bytes_loader(Arc::new(loader.clone()));
         ctx.add_image_loader(Arc::new(loader.scaler()));
@@ -3246,7 +3247,10 @@ mod tests {
             .await
             .expect("both sizes are made");
         });
-        let _ = std::fs::remove_dir_all(dir);
+        drop(ctx);
+        drop(loader);
+        drop(runtime);
+        dir.close().unwrap();
     }
 
     /// A panel resized from one size to the next leaves the copy at the

@@ -154,7 +154,7 @@ fn bar(app: &mut App, ui: &mut egui::Ui) {
                     rect.max.x -= super::widgets::PAGE_PADDING;
                 }
             }
-            let now = app.shared_now();
+            let now = app.now_playing();
             // The whole bar, margins included, behind everything else.
             let behind = rect.expand2(vec2(16.0, 0.0));
             let sheet = crate::theme::Palette {
@@ -170,19 +170,19 @@ fn bar(app: &mut App, ui: &mut egui::Ui) {
                     app,
                     ui,
                     Rect::from_min_max(rect.min, pos2(split - 6.0, rect.bottom())),
-                    now.as_deref(),
+                    now.as_ref(),
                     LIFT,
                 );
                 transport(
                     app,
                     ui,
-                    now.as_deref(),
+                    now.as_ref(),
                     Rect::from_min_max(pos2(split, rect.top()), rect.max),
                 );
                 progress(
                     app,
                     ui,
-                    now.as_deref(),
+                    now.as_ref(),
                     Rect::from_min_max(
                         pos2(rect.left() + COVER + 12.0, rect.center().y + 24.0),
                         pos2(rect.right(), rect.center().y + 40.0),
@@ -203,13 +203,13 @@ fn bar(app: &mut App, ui: &mut egui::Ui) {
             // is sized to its content and centred on the bar's midline.
             let wide = width > WIDE;
             let lift = if wide { 0.0 } else { LIFT };
-            now_playing_block(app, ui, left, now.as_deref(), lift);
+            now_playing_block(app, ui, left, now.as_ref(), lift);
 
-            transport(app, ui, now.as_deref(), center);
+            transport(app, ui, now.as_ref(), center);
             progress(
                 app,
                 ui,
-                now.as_deref(),
+                now.as_ref(),
                 if wide {
                     let length = PROGRESS_WIDTH.min(center.width() - 32.0);
                     Rect::from_center_size(pos2(center.center().x, cy + 32.0), vec2(length, 16.0))
@@ -231,7 +231,7 @@ fn bar(app: &mut App, ui: &mut egui::Ui) {
                     .layout(Layout::right_to_left(Align::Center)),
             );
             let transport_right = center.center().x + transport_width() / 2.0;
-            extras(app, &mut right_ui, now.as_deref(), transport_right);
+            extras(app, &mut right_ui, now.as_ref(), transport_right);
         });
 }
 

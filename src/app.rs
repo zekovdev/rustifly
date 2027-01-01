@@ -1278,7 +1278,7 @@ pub struct App {
     #[cfg(test)]
     menu_picks: Vec<crate::mac_menu::MenuCommand>,
     /// Playback snapshot for the current frame, built once per redraw.
-    frame_now: Option<Arc<NowPlaying>>,
+    frame_now: Option<NowPlaying>,
     /// How often a fresh accessibility tree goes to the platform while the
     /// window repaints faster than any assistive technology reads it.
     accessibility: AccessibilityPace,
@@ -3223,16 +3223,8 @@ impl App {
         }
     }
 
-    /// Panels that also need mutable app access can hold this frame's track
-    /// without deep copying its strings, artwork and artists.
-    pub(crate) fn shared_now(&self) -> Option<Arc<NowPlaying>> {
-        self.frame_now
-            .clone()
-            .or_else(|| self.now_playing().map(Arc::new))
-    }
-
     pub fn now_playing(&self) -> Option<NowPlaying> {
-        if let Some(now) = self.frame_now.as_deref() {
+        if let Some(now) = &self.frame_now {
             return Some(now.clone());
         }
         self.requested_track_preview()
@@ -3257,7 +3249,7 @@ impl App {
             Some(now) => self.ease_remote_clock(now),
             None => self.shown_clock = None,
         }
-        self.frame_now = now.map(Arc::new);
+        self.frame_now = now;
     }
 
     /// Eases the position shown for a song on another device onto the
@@ -3714,7 +3706,7 @@ impl App {
             return None;
         }
         let owned;
-        let now = if let Some(frame) = self.frame_now.as_deref() {
+        let now = if let Some(frame) = &self.frame_now {
             frame
         } else {
             owned = self.now_playing()?;
@@ -25722,7 +25714,7 @@ mod tests {
     #[test]
     fn a_playing_song_keeps_its_pause_control_while_a_play_is_queued() {
         let mut app = headless_app();
-        app.frame_now = Some(Arc::new(NowPlaying {
+        app.frame_now = Some(NowPlaying {
             local: true,
             device_name: None,
             device_kind: None,
@@ -25747,7 +25739,7 @@ mod tests {
             can_set_volume: true,
             is_episode: false,
             resuming: false,
-        }));
+        });
         app.queued_play = Some(PlayRequest::tracks(vec!["spotify:track:next".into()]));
         app.set_play_pending(vec!["spotify:track:next".into()]);
         let now = app.now_playing().expect("the restored song is showing");
@@ -26526,7 +26518,7 @@ mod tests {
         assert_eq!(play(&mut app, in_progress, Some(600_000)), 600_000);
         assert_eq!(play(&mut app, "spotify:episode:new", None), 0);
 
-        app.frame_now = Some(Arc::new(NowPlaying {
+        app.frame_now = Some(NowPlaying {
             local: true,
             device_name: None,
             device_kind: None,
@@ -26551,7 +26543,7 @@ mod tests {
             can_set_volume: true,
             is_episode: true,
             resuming: false,
-        }));
+        });
         assert_eq!(
             play(&mut app, in_progress, Some(600_000)),
             0,
@@ -48737,11 +48729,11 @@ mod tests {
                 is_episode: false,
                 resuming: false,
             };
-            app.frame_now = Some(Arc::new(now.clone()));
+            app.frame_now = Some(now.clone());
 
             app.apply(Action::ActivateReceiver(Box::new(speaker.clone())), &ctx);
             now.playing = at_transfer;
-            app.frame_now = Some(Arc::new(now));
+            app.frame_now = Some(now);
             app.handle_backend_events(vec![Event::ReceiverActivated {
                 name: speaker.name.clone(),
                 result: Ok(()),
