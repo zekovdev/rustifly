@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::Color32;
@@ -1151,17 +1152,17 @@ pub struct App {
     saved_pending: HashSet<String>,
     /// Spotify may expose one recording under several market-specific track
     /// URIs. Map those URIs to the recording identity returned by the API.
-    track_recordings: HashMap<String, String>,
+    track_recordings: HashMap<Arc<str>, Arc<str>>,
     /// `track_recordings` the other way round: each recording's URIs, so
     /// whether a recording is saved is answered from its own few URIs
     /// rather than by scanning every saved URI, once per track of a page.
-    recording_uris: HashMap<String, HashSet<String>>,
+    recording_uris: HashMap<Arc<str>, RecordingUris>,
     /// Known playlist-track availability for this account. Keep positive
     /// answers too, so an older disk cache cannot make a song unavailable
     /// again after the Web API has confirmed it can play.
     playlist_availability: HashMap<String, bool>,
     /// Recording identities for which at least one known URI is saved.
-    saved_recordings: HashSet<String>,
+    saved_recordings: HashSet<Arc<str>>,
     /// Optimistic library writes that a stale contains response must not undo.
     saved_writes: HashMap<String, bool>,
     pub accents: HashMap<String, Color32>,
@@ -1696,23 +1697,76 @@ fn tray_config() -> fastframe_tray::Config {
 }
 
 /// Files `uri` under the recording `key` in `track_recordings` and in its
-/// reverse index, `recording_uris`, so the two always agree.
+/// reverse index, `recording_uris`. Share both strings with the reverse
+/// index and the saved set. Replaying a page usually changes neither.
 fn link_recording(
-    track_recordings: &mut HashMap<String, String>,
-    recording_uris: &mut HashMap<String, HashSet<String>>,
-    uri: String,
-    key: String,
-) {
-    if let Some(previous) = track_recordings.insert(uri.clone(), key.clone())
-        && previous != key
-        && let Some(uris) = recording_uris.get_mut(&previous)
-    {
-        uris.remove(&uri);
-        if uris.is_empty() {
-            recording_uris.remove(&previous);
+    track_recordings: &mut HashMap<Arc<str>, Arc<str>>,
+    recording_uris: &mut HashMap<Arc<str>, RecordingUris>,
+    saved: &HashMap<String, bool>,
+    saved_recordings: &mut HashSet<Arc<str>>,
+    uri: &str,
+    key: &str,
+) -> Arc<str> {
+    let uri = if let Some((known, previous)) = track_recordings.get_key_value(uri) {
+        if previous.as_ref() == key {
+            return Arc::clone(previous);
+        }
+        if let Some(group) = recording_uris.get_mut(previous) {
+            match group {
+                RecordingUris::One(_) => {
+                    recording_uris.remove(previous);
+                    saved_recordings.remove(previous);
+                }
+                RecordingUris::Several(uris) => {
+                    uris.retain(|other| other != known);
+                    // A corrected recording ID must not leave the old group
+                    // liked solely because the departing URI was liked.
+                    if !uris.iter().any(|u| saved.get(u.as_ref()) == Some(&true)) {
+                        saved_recordings.remove(previous);
+                    }
+                    if let [remaining] = uris.as_slice() {
+                        *group = RecordingUris::One(Arc::clone(remaining));
+                    }
+                }
+            }
+        }
+        Arc::clone(known)
+    } else {
+        Arc::from(uri)
+    };
+    let entry = recording_uris.entry(Arc::from(key));
+    let key = Arc::clone(entry.key());
+    track_recordings.insert(Arc::clone(&uri), Arc::clone(&key));
+    match entry {
+        std::collections::hash_map::Entry::Vacant(slot) => {
+            slot.insert(RecordingUris::One(uri));
+        }
+        std::collections::hash_map::Entry::Occupied(slot) => {
+            let variants = slot.into_mut();
+            match variants {
+                RecordingUris::One(first) => {
+                    *variants = RecordingUris::Several(vec![Arc::clone(first), uri]);
+                }
+                RecordingUris::Several(uris) => uris.push(uri),
+            }
         }
     }
-    recording_uris.entry(key).or_default().insert(uri);
+    key
+}
+
+/// Most recordings need only one URI. Only market variants need a list.
+enum RecordingUris {
+    One(Arc<str>),
+    Several(Vec<Arc<str>>),
+}
+
+impl RecordingUris {
+    fn as_slice(&self) -> &[Arc<str>] {
+        match self {
+            Self::One(uri) => std::slice::from_ref(uri),
+            Self::Several(uris) => uris,
+        }
+    }
 }
 
 // Production flushes on quit. Tests usually drop their app directly. Letting
@@ -2645,20 +2699,24 @@ impl App {
 
     /// Whether any URI of the recording is saved.
     fn recording_saved(&self, key: &str) -> bool {
-        self.recording_uris
-            .get(key)
-            .is_some_and(|uris| uris.iter().any(|uri| self.saved.get(uri) == Some(&true)))
+        self.recording_uris.get(key).is_some_and(|uris| {
+            uris.as_slice()
+                .iter()
+                .any(|uri| self.saved.get(uri.as_ref()) == Some(&true))
+        })
     }
 
     fn remember_track_recording(&mut self, track: &Track) {
         let Some(key) = track.recording_key() else {
             return;
         };
-        link_recording(
+        let key = link_recording(
             &mut self.track_recordings,
             &mut self.recording_uris,
-            track.uri.clone(),
-            key.clone(),
+            &self.saved,
+            &mut self.saved_recordings,
+            &track.uri,
+            &key,
         );
         if let Some(linked) = &track.linked_from
             && !linked.uri.is_empty()
@@ -2666,8 +2724,10 @@ impl App {
             link_recording(
                 &mut self.track_recordings,
                 &mut self.recording_uris,
-                linked.uri.clone(),
-                key.clone(),
+                &self.saved,
+                &mut self.saved_recordings,
+                &linked.uri,
+                &key,
             );
         }
         if self.recording_saved(&key) {
@@ -2677,7 +2737,7 @@ impl App {
 
     fn set_saved_state(&mut self, uri: String, saved: bool) {
         self.saved.insert(uri.clone(), saved);
-        let Some(key) = self.track_recordings.get(&uri).cloned() else {
+        let Some(key) = self.track_recordings.get(uri.as_str()).cloned() else {
             return;
         };
         if saved {
@@ -2695,9 +2755,9 @@ impl App {
             .recording_uris
             .get(key)
             .into_iter()
-            .flatten()
-            .filter(|candidate| self.saved.get(*candidate) == Some(&true))
-            .cloned()
+            .flat_map(RecordingUris::as_slice)
+            .filter(|candidate| self.saved.get(candidate.as_ref()) == Some(&true))
+            .map(|uri| uri.to_string())
             .collect();
         if equivalents.is_empty() {
             vec![uri.to_string()]
@@ -3869,6 +3929,8 @@ impl App {
     }
 
     fn handle_backend_events(&mut self, events: Vec<Event>) {
+        // A reply can populate a cache even on an accessibility-only pass.
+        self.eviction_owed |= !events.is_empty();
         for event in events {
             // Offline, as in demo mode, disk-only audio clearing, colours
             // read from cover art and local update checks still come through.
@@ -5164,10 +5226,10 @@ impl App {
         self.confirmed_ep_albums.clear();
         self.saved.clear();
         self.saved_pending.clear();
-        self.track_recordings.clear();
-        self.recording_uris.clear();
+        self.track_recordings = HashMap::new();
+        self.recording_uris = HashMap::new();
         self.playlist_availability.clear();
-        self.saved_recordings.clear();
+        self.saved_recordings = HashSet::new();
         self.saved_writes.clear();
         self.queue = Loadable::NotLoaded;
         self.queue_shuffle_pending = None;
@@ -6247,15 +6309,7 @@ impl App {
             }
         }
 
-        if self.last_eviction.elapsed() > EVICT_EVERY {
-            self.last_eviction = now;
-            self.eviction_owed = false;
-            self.backend.art().evict(ctx);
-            self.evict_stale_pages();
-        } else {
-            self.backend.art().check_pressure(ctx);
-            self.eviction_owed = true;
-        }
+        self.maintain_caches(ctx, now);
         if self.network_reachable && !self.offline {
             self.retry_lyrics_when_due(Instant::now());
             if let Some(at) = self.lyrics_retry_at {
@@ -6872,8 +6926,8 @@ impl App {
     fn sync_media_controls(&mut self, ctx: &egui::Context, current: Option<NowPlaying>) {
         let playing = current.as_ref().is_some_and(|n| n.playing);
         if let Some(slot) = &self.control_now_playing {
-            let snapshot = self.snapshot_for(current.as_ref());
-            *slot.lock().unwrap_or_else(|p| p.into_inner()) = snapshot;
+            let mut line = slot.lock().unwrap_or_else(|p| p.into_inner());
+            self.write_snapshot(current.as_ref(), &mut line);
         }
         if self.media_controls.is_some() {
             let art_file = current
@@ -6952,9 +7006,12 @@ impl App {
     /// not: something to draw, whether the heart is filled, and where the
     /// sound is coming out. They are appended rather than woven in, so a
     /// script written against the older nine fields still reads correctly.
-    fn snapshot_for(&self, current: Option<&NowPlaying>) -> String {
+    fn write_snapshot(&self, current: Option<&NowPlaying>, line: &mut String) {
+        use std::fmt::Write as _;
+        line.clear();
         let Some(now) = current else {
-            return crate::single_instance::NOTHING_PLAYING.to_owned();
+            line.push_str(crate::single_instance::NOTHING_PLAYING);
+            return;
         };
         let state = if now.playing { "playing" } else { "paused" };
         // Not every track has been looked up yet; say so rather than
@@ -6981,7 +7038,8 @@ impl App {
                 false => std::borrow::Cow::Borrowed(text),
             }
         }
-        format!(
+        write!(
+            line,
             "{state}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{saved}\t{}",
             clean(&now.title),
             clean(&now.subtitle),
@@ -6994,6 +7052,7 @@ impl App {
             clean(now.art_url.as_deref().unwrap_or_default()),
             clean(device),
         )
+        .expect("writing to a String cannot fail");
     }
 
     /// Last Spotify Connect device list as one JSON line.
@@ -11610,16 +11669,37 @@ impl App {
                 }
                 keep
             });
-            // A bulk import can leave a mostly empty table of full Track
-            // slots. Keep headroom for normal growth between sweeps.
-            if self.track_cache.capacity() > 4 * MAX_TRACK_CACHE {
-                self.track_cache.shrink_to(2 * MAX_TRACK_CACHE);
-                self.track_used.shrink_to(2 * MAX_TRACK_CACHE);
-            }
         }
         self.limit_track_metadata();
+        // Bulk imports and metadata eviction can leave mostly empty tables
+        // even below the count cap. Keep headroom for the next page.
+        if self.track_cache.capacity() > 4 * MAX_TRACK_CACHE {
+            self.track_cache.shrink_to(2 * MAX_TRACK_CACHE);
+        }
+        if self.track_used.capacity() > 4 * MAX_TRACK_CACHE {
+            self.track_used.shrink_to(2 * MAX_TRACK_CACHE);
+        }
         let current = self.page().clone();
         self.retain_table_rows(&current);
+    }
+
+    fn maintain_caches(&mut self, ctx: &egui::Context, now: Instant) {
+        let age = now.saturating_duration_since(self.last_eviction);
+        if age >= EVICT_EVERY {
+            self.last_eviction = now;
+            self.eviction_owed = false;
+            self.backend.art().evict(ctx);
+            self.evict_stale_pages();
+        } else {
+            self.backend.art().check_pressure(ctx);
+            // An idle sweep can request a second pass solely to hand over the
+            // accessibility tree. Keep that pass, but don't let it schedule a
+            // second sweep. Input, actions and backend replies still arm it.
+            self.eviction_owed |= age > PASS_SLACK
+                || self.accessibility.last != AccessibilityStep::CollectAndRepaint
+                || !self.actions.is_empty()
+                || ctx.input(|i| !i.events.is_empty());
+        }
     }
 
     fn limit_track_metadata(&mut self) {
@@ -15174,6 +15254,7 @@ impl App {
         }
         if !self.actions.is_empty() {
             self.frame_now = None;
+            self.eviction_owed = true;
         }
         let mut actions = std::mem::take(&mut self.actions);
         while !actions.is_empty() {
@@ -18214,11 +18295,13 @@ impl App {
             if !self.saved_writes.contains_key(uri) && self.liked_songs.intent(uri).is_none() {
                 self.saved.insert(uri.clone(), true);
                 if let Some(key) = item.track.recording_key() {
-                    link_recording(
+                    let key = link_recording(
                         &mut self.track_recordings,
                         &mut self.recording_uris,
-                        uri.clone(),
-                        key.clone(),
+                        &self.saved,
+                        &mut self.saved_recordings,
+                        uri,
+                        &key,
                     );
                     self.saved_recordings.insert(key);
                 }
@@ -18978,6 +19061,9 @@ fn evict_lru_map<V: crate::model::CachedPage>(
         })
         .collect();
     if bytes <= COLD_BYTES && map.len() <= max {
+        if map.capacity() > 4 * max {
+            map.shrink_to(2 * max);
+        }
         return;
     }
     cold.sort_by_cached_key(|(id, _)| (used.get(&to_page(id)).copied(), *id));
@@ -18991,6 +19077,9 @@ fn evict_lru_map<V: crate::model::CachedPage>(
     }
     for id in remove {
         map.remove(&id);
+    }
+    if map.capacity() > 4 * map.len().max(max) {
+        map.shrink_to(2 * map.len().max(max));
     }
 }
 
@@ -37748,6 +37837,23 @@ mod tests {
     }
 
     #[test]
+    fn a_small_cache_releases_empty_bulk_storage_after_maintenance() {
+        let mut app = headless_app();
+        store_track(&mut app, "kept");
+        app.track_cache.reserve(8000);
+        app.track_used.reserve(8000);
+        app.album_pages.reserve(2048);
+        let before = app.track_cache.capacity();
+        let used = app.track_used.capacity();
+        let albums = app.album_pages.capacity();
+        app.evict_stale_pages();
+        assert!(app.track_cache.contains_key("kept"));
+        assert!(app.track_cache.capacity() < before);
+        assert!(app.track_used.capacity() < used);
+        assert!(app.album_pages.capacity() < albums);
+    }
+
+    #[test]
     fn track_cache_keeps_recent_entries_and_releases_bulk_capacity() {
         let mut app = headless_app();
         let now = Instant::now();
@@ -41875,6 +41981,52 @@ mod tests {
     }
 
     #[test]
+    fn recording_aliases_share_storage_and_collapse_after_relinking() {
+        let mut app = headless_app();
+        let mut link = |uri, key| {
+            super::link_recording(
+                &mut app.track_recordings,
+                &mut app.recording_uris,
+                &app.saved,
+                &mut app.saved_recordings,
+                uri,
+                key,
+            )
+        };
+        let first = link("a", "AAA");
+        assert!(Arc::ptr_eq(&first, &link("a", "AAA")));
+        assert!(Arc::ptr_eq(&first, &link("b", "AAA")));
+        assert!(Arc::ptr_eq(&first, &link("c", "AAA")));
+        link("b", "BBB");
+        link("c", "BBB");
+        assert_eq!(app.track_recordings.len(), 3);
+        assert!(matches!(
+            app.recording_uris["AAA"],
+            super::RecordingUris::One(_)
+        ));
+        let uris = app.recording_uris["BBB"].as_slice();
+        assert_eq!(uris.len(), 2);
+        for uri in uris {
+            let (stored, key) = app.track_recordings.get_key_value(uri).unwrap();
+            assert!(Arc::ptr_eq(stored, uri));
+            assert!(Arc::ptr_eq(
+                key,
+                app.recording_uris.get_key_value("BBB").unwrap().0
+            ));
+        }
+        super::link_recording(
+            &mut app.track_recordings,
+            &mut app.recording_uris,
+            &app.saved,
+            &mut app.saved_recordings,
+            "a",
+            "BBB",
+        );
+        assert!(!app.recording_uris.contains_key("AAA"));
+        assert_eq!(app.recording_uris["BBB"].as_slice().len(), 3);
+    }
+
+    #[test]
     fn a_recording_follows_its_uris_when_they_move_or_change() {
         let mut app = headless_app();
         let recording = |uri: &str, isrc: &str| Track {
@@ -41892,14 +42044,22 @@ mod tests {
         // The liked URI turns out to be another recording: the old one
         // keeps nothing of it.
         app.remember_track_recording(&recording(first, "BBB"));
+        assert_eq!(app.is_saved(second), None);
+        assert!(!app.saved_recordings.contains("isrc:AAA"));
+        assert!(app.saved_recordings.contains("isrc:BBB"));
         app.set_saved_state(first.into(), true);
         app.set_saved_state(second.into(), false);
         assert_eq!(app.is_saved(second), Some(false));
         assert_eq!(app.saved_toggle_targets(second), vec![second]);
-        assert_eq!(app.recording_uris["isrc:AAA"].len(), 1);
+        assert_eq!(app.recording_uris["isrc:AAA"].as_slice().len(), 1);
         // A URI marked saved directly still counts for its recording.
         app.saved.insert(second.into(), true);
         app.remember_track_recording(&recording("spotify:track:third", "AAA"));
+        assert_eq!(app.is_saved("spotify:track:third"), Some(true));
+        app.remember_track_recording(&recording("spotify:track:third", "CCC"));
+        assert!(app.saved_recordings.contains("isrc:AAA"));
+        app.remember_track_recording(&recording(second, "CCC"));
+        assert!(!app.saved_recordings.contains("isrc:AAA"));
         assert_eq!(app.is_saved("spotify:track:third"), Some(true));
         app.set_saved_state(first.into(), false);
         app.remember_track_recording(&recording(first, "BBB"));
@@ -48004,7 +48164,8 @@ mod tests {
         });
 
         // #when
-        let snapshot = app.snapshot_for(app.now_playing().as_ref());
+        let mut snapshot = String::new();
+        app.write_snapshot(app.now_playing().as_ref(), &mut snapshot);
         let fields: Vec<&str> = snapshot.split('\t').collect();
 
         // #then
@@ -48030,6 +48191,11 @@ mod tests {
                 "Rustifly",
             ]
         );
+        let ptr = snapshot.as_ptr();
+        app.write_snapshot(app.now_playing().as_ref(), &mut snapshot);
+        assert_eq!(snapshot.as_ptr(), ptr);
+        app.write_snapshot(None, &mut snapshot);
+        assert_eq!(snapshot, crate::single_instance::NOTHING_PLAYING);
         // No devices seen yet is an empty array, not an empty string, so a
         // client never special-cases the answer.
         assert_eq!(
@@ -50122,6 +50288,25 @@ mod tests {
     /// runs (a save, an eviction owed, the update check), each asked for as
     /// a repaint the shell honours. Nothing due means no wake at all; a
     /// timer that could not start is tried again in 4 s, never in a spin.
+    #[test]
+    fn an_idle_sweep_does_not_rearm_on_the_accessibility_handoff() {
+        let mut app = headless_app();
+        let ctx = egui::Context::default();
+        let sweep = app.last_eviction + EVICT_EVERY;
+        app.eviction_owed = true;
+        app.maintain_caches(&ctx, sweep);
+        assert!(!app.eviction_owed);
+        app.accessibility.last = super::AccessibilityStep::CollectAndRepaint;
+        app.maintain_caches(&ctx, sweep + Duration::from_millis(2));
+        assert!(!app.eviction_owed);
+        app.eviction_owed = true;
+        app.maintain_caches(&ctx, sweep + Duration::from_millis(3));
+        assert!(app.eviction_owed, "a pending response must not be lost");
+        app.eviction_owed = false;
+        app.maintain_caches(&ctx, sweep + Duration::from_secs(1));
+        assert!(app.eviction_owed);
+    }
+
     #[test]
     fn the_tray_sleeps_until_its_next_timer() {
         use fastframe_shell::Headless;
