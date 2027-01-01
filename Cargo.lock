@@ -5635,7 +5635,7 @@ dependencies = [
 
 [[package]]
 name = "rustifly"
-version = "3.0.2"
+version = "3.1.0"
 dependencies = [
  "aes 0.8.4",
  "anyhow",
