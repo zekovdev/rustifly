@@ -911,6 +911,7 @@ pub struct App {
     /// The device playback is moving to, until Spotify answers or something
     /// else is chosen.
     transferring_to: Option<String>,
+    transfer_generation: u64,
     /// Whether that switch asked for playback to carry on, while a 404 may
     /// still be tried again: nothing newer was asked for since.
     switch_retry: Option<bool>,
@@ -1063,6 +1064,7 @@ pub struct App {
     pub recents_view: std::sync::Arc<[crate::api::models::PlayHistory]>,
     pub recents_generation: u64,
     pub queue_tab: QueueTab,
+    pub(crate) draft: crate::set::Draft,
     pub search: SearchState,
     pub playlist_pages: HashMap<String, PlaylistPage>,
     /// One checkpoint snapshot at a time, including pages evicted while it writes.
@@ -1081,6 +1083,8 @@ pub struct App {
     pub(crate) dj_heard: Vec<String>,
     pub(crate) dj_recordings: Vec<(String, String)>,
     pub(crate) dj_profile: crate::mix::Profile,
+    pub(crate) seen_releases: Vec<String>,
+    pub(crate) release_visit: Option<(u64, HashSet<String>)>,
     pub(crate) studio: crate::studio::Studio,
     pub(crate) studio_session: crate::studio::Session,
     pub(crate) folder_colors: std::collections::BTreeMap<String, u8>,
@@ -1880,6 +1884,7 @@ impl App {
             local_device_id: None,
             local_transfer_sequence: None,
             transferring_to: None,
+            transfer_generation: 0,
             switch_retry: None,
             soloist_play_retry: None,
             soloist_handback: false,
@@ -1928,6 +1933,8 @@ impl App {
             dj_heard: session.dj_heard.clone(),
             dj_recordings: Vec::new(),
             dj_profile: session.dj_profile.clone(),
+            seen_releases: session.seen_releases.clone(),
+            release_visit: None,
             studio: session.studio.clone(),
             studio_session: Default::default(),
             folder_colors: session.folder_colors.clone(),
@@ -1985,6 +1992,7 @@ impl App {
             recents: crate::model::CursorList::default(),
             recents_view: std::sync::Arc::from([]),
             recents_generation: 0,
+            draft: Default::default(),
             queue_tab: session
                 .queue_tab
                 .as_deref()
@@ -2210,8 +2218,9 @@ impl App {
             pixels_per_point: 1.0,
         };
         app.local.volume = app.settings.volume;
-        if let Some(folder) = app.settings.local_files_folder() {
-            app.backend.send(Command::ScanLocalFiles(folder));
+        if app.settings.local_files_folder().is_some() {
+            app.backend
+                .send(Command::ScanLocalFiles(app.settings.music_folders()));
         }
         // What was played here is on disk and needs nothing from the
         // network, so the tab has rows before Spotify has answered.
@@ -3862,10 +3871,12 @@ impl App {
                     self.set_local_files_folder(Some(folder));
                 }
                 Event::LocalFilesFolderChosen(None) => {}
-                Event::LocalFiles { folder, uris } => {
+                Event::LocalFiles { folders, uris } => {
                     // A scan of a folder since replaced says nothing now.
-                    if self.settings.local_files_folder().as_ref() == Some(&folder) {
-                        self.local_files = Some((folder, uris));
+                    if folders == self.settings.music_folders()
+                        && let Some(folder) = folders.first()
+                    {
+                        self.local_files = Some((folder.clone(), uris));
                     }
                 }
                 Event::PlaylistCoverChosen {
@@ -4600,6 +4611,9 @@ impl App {
                 self.dj_heard.clear();
                 self.dj_recordings.clear();
                 self.dj_profile = Default::default();
+                self.seen_releases.clear();
+                self.release_visit = None;
+                self.draft = Default::default();
                 self.studio = Default::default();
                 self.studio_session = Default::default();
                 self.last_removal = None;
@@ -6176,6 +6190,9 @@ impl App {
         }
         if self.settings_dirty && self.last_settings_save.elapsed() > SAVE_SETTLE {
             self.save_settings();
+        }
+        if self.release_visit.is_some() && self.page() != &Page::NewReleases {
+            self.release_visit = None;
         }
         // The resume point moves while music plays, and nothing else marks the
         // session for saving then. Refresh it now and again so a session that
@@ -9910,6 +9927,7 @@ impl App {
                             }
                             self.prepare_playlist_mutation(&playlist.id);
                             self.backend.api(ApiRequest::AddToPlaylist {
+                                batch: None,
                                 playlist_id: playlist.id,
                                 playlist_name: playlist.name,
                                 uris: add_uris,
@@ -10015,34 +10033,23 @@ impl App {
                 }
             }
             ApiResponse::PlaylistDuplicatesChecked {
+                batch,
                 playlist_id,
                 playlist_name,
                 items,
                 position,
                 result,
-            } => match result {
-                Ok(duplicate_uris) if duplicate_uris.is_empty() => {
-                    self.add_to_playlist_now(playlist_id, playlist_name, items, position)
+            } => {
+                if let Some(token) = batch {
+                    self.draft.batch.checked(token, &playlist_id, result.ok());
+                    self.next_preview();
+                    return;
                 }
-                Ok(duplicate_uris) => {
-                    self.playlist_busy = false;
-                    self.confirm_duplicates(Dialog::ConfirmPlaylistDuplicates {
-                        playlist_id,
-                        playlist_name,
-                        items,
-                        position,
-                        duplicate_uris,
-                        duplicate_check_complete: true,
-                    });
-                }
-                Err(error) => {
-                    log::debug!("could not check playlist for duplicates: {error}");
-                    let duplicate_uris = self.cached_playlist_duplicates(&playlist_id, &items);
-                    if duplicate_uris.is_empty() {
-                        // Preserve the fallback when no duplicate is known.
-                        // The write reports its own error.
-                        self.add_to_playlist_now(playlist_id, playlist_name, items, position);
-                    } else {
+                match result {
+                    Ok(duplicate_uris) if duplicate_uris.is_empty() => {
+                        self.add_to_playlist_now(playlist_id, playlist_name, items, position)
+                    }
+                    Ok(duplicate_uris) => {
                         self.playlist_busy = false;
                         self.confirm_duplicates(Dialog::ConfirmPlaylistDuplicates {
                             playlist_id,
@@ -10050,18 +10057,41 @@ impl App {
                             items,
                             position,
                             duplicate_uris,
-                            duplicate_check_complete: false,
+                            duplicate_check_complete: true,
                         });
                     }
+                    Err(error) => {
+                        log::debug!("could not check playlist for duplicates: {error}");
+                        let duplicate_uris = self.cached_playlist_duplicates(&playlist_id, &items);
+                        if duplicate_uris.is_empty() {
+                            // Preserve the fallback when no duplicate is known.
+                            // The write reports its own error.
+                            self.add_to_playlist_now(playlist_id, playlist_name, items, position);
+                        } else {
+                            self.playlist_busy = false;
+                            self.confirm_duplicates(Dialog::ConfirmPlaylistDuplicates {
+                                playlist_id,
+                                playlist_name,
+                                items,
+                                position,
+                                duplicate_uris,
+                                duplicate_check_complete: false,
+                            });
+                        }
+                    }
                 }
-            },
+            }
             ApiResponse::PlaylistItemsChanged {
+                batch,
                 id,
                 message,
                 added,
                 result,
             } => {
                 self.playlist_busy = false;
+                if let Some(token) = batch {
+                    self.draft.batch.written(token, &id, result.is_ok());
+                }
                 self.confirm_removal(&id, !added && result.is_ok());
                 if let Some(page) = self.playlist_pages.get_mut(&id) {
                     page.pending_writes = page.pending_writes.saturating_sub(1);
@@ -10964,20 +10994,28 @@ impl App {
                     self.poll_remote_soon();
                 }
             }
-            ApiResponse::Transferred { device_id, result } => match result {
+            // Reject even an earlier response to the same device (A → B → A)
+            // before consuming the new request's handback or wake-up state.
+            ApiResponse::Transferred { generation, .. }
+                if generation != self.transfer_generation => {}
+            ApiResponse::Transferred {
+                device_id, result, ..
+            } => match result {
                 // Soloist cannot carry on a plain list it no longer knows:
                 // Spotify answers with a server error. The song and what it
                 // plays from are remembered here, so start those (#1585).
                 Err(crate::api::ApiError::Status { .. })
-                    if std::mem::take(&mut self.soloist_handback)
-                        && self.transferring_to.as_ref() == Some(&device_id)
+                    if self.transferring_to.as_ref() == Some(&device_id)
+                        && std::mem::take(&mut self.soloist_handback)
                         && self.targets_own_soloist()
                         && self.resume_last() =>
                 {
                     self.transferring_to = None;
                 }
                 Ok(()) => {
-                    self.soloist_handback = false;
+                    if self.transferring_to.as_ref() == Some(&device_id) {
+                        self.soloist_handback = false;
+                    }
                     if self
                         .waking_device
                         .as_ref()
@@ -13675,7 +13713,12 @@ impl App {
         {
             self.waking_device = None;
         }
-        self.backend.api(ApiRequest::Transfer { device_id, play });
+        self.transfer_generation = self.transfer_generation.wrapping_add(1);
+        self.backend.api(ApiRequest::Transfer {
+            device_id,
+            play,
+            generation: self.transfer_generation,
+        });
     }
 
     /// Adds a row to Next up immediately, before the context's upcoming rows.
@@ -14457,12 +14500,29 @@ impl App {
     /// Plays a playlist's `spotify:local:` songs from `folder`, or none.
     /// The player reads the folder when it starts, so it restarts.
     pub(crate) fn set_local_files_folder(&mut self, folder: Option<std::path::PathBuf>) {
-        self.settings.local_files_folder = folder
-            .as_ref()
-            .map(|folder| folder.to_string_lossy().into_owned());
+        let mut roots = self.settings.music_folders();
+        if let Some(path) = folder {
+            if roots.iter().any(|p| path.starts_with(p)) {
+                return;
+            }
+            roots.retain(|p| !p.starts_with(&path));
+            roots.push(path);
+        } else {
+            roots.clear();
+        }
+        self.update_music_folders(roots);
+    }
+
+    fn update_music_folders(&mut self, roots: Vec<std::path::PathBuf>) {
+        if roots == self.settings.music_folders() {
+            return;
+        }
+        let mut paths = roots.iter().map(|p| p.to_string_lossy().into_owned());
+        self.settings.local_files_folder = paths.next();
+        self.settings.more_music_folders = paths.collect();
         self.local_files = None;
-        if let Some(folder) = folder {
-            self.backend.send(Command::ScanLocalFiles(folder));
+        if !roots.is_empty() {
+            self.backend.send(Command::ScanLocalFiles(roots));
         }
         self.actions.push(Action::RestartEngine);
     }
@@ -14766,6 +14826,7 @@ impl App {
             None => {
                 self.playlist_busy = true;
                 self.backend.api(ApiRequest::CheckPlaylistDuplicates {
+                    batch: None,
                     playlist_id,
                     playlist_name,
                     items,
@@ -14793,6 +14854,17 @@ impl App {
         items: Vec<PlayableItem>,
         position: Option<u32>,
     ) {
+        self.add_playlist_batch(playlist_id, playlist_name, items, position, None);
+    }
+
+    pub(crate) fn add_playlist_batch(
+        &mut self,
+        playlist_id: String,
+        playlist_name: String,
+        items: Vec<PlayableItem>,
+        position: Option<u32>,
+        batch: Option<u64>,
+    ) {
         if items.is_empty() {
             return;
         }
@@ -14800,6 +14872,7 @@ impl App {
         self.prepare_playlist_mutation(&playlist_id);
         self.insert_playlist_items(&playlist_id, &items, position);
         self.backend.api(ApiRequest::AddToPlaylist {
+            batch,
             playlist_id,
             playlist_name,
             uris: items.iter().map(|item| item.uri().to_string()).collect(),
@@ -15929,6 +16002,7 @@ impl App {
             }
             Action::ClearQueue => self.clear_queue(),
             Action::SaveQueueAsPlaylist => self.save_queue_as_playlist(),
+            Action::EditSet(edit) => self.edit_set(edit),
             Action::SaveRadio(seed) => self.save_radio(&seed),
             Action::SetHiddenInPlaylist {
                 playlist_uri,
@@ -16099,7 +16173,9 @@ impl App {
             Action::ToggleQueuePanel => {
                 self.show_queue_panel = !self.show_queue_panel;
                 if self.show_queue_panel {
-                    self.show_lyrics_panel = false;
+                    if !crate::ui::dual_panels(self, ctx) {
+                        self.show_lyrics_panel = false;
+                    }
                     self.show_friends_panel = false;
                     self.refresh_queue(true);
                 }
@@ -16108,7 +16184,9 @@ impl App {
                 self.leave_lyrics_fullscreen(ctx);
                 self.show_lyrics_panel = !self.show_lyrics_panel;
                 if self.show_lyrics_panel {
-                    self.show_queue_panel = false;
+                    if !crate::ui::dual_panels(self, ctx) {
+                        self.show_queue_panel = false;
+                    }
                     self.show_friends_panel = false;
                     self.lyrics_following = true;
                     self.lyrics_line_shown = None;
@@ -16607,6 +16685,9 @@ impl App {
                 self.dj_heard.clear();
                 self.dj_recordings.clear();
                 self.dj_profile = Default::default();
+                self.seen_releases.clear();
+                self.release_visit = None;
+                self.draft = Default::default();
                 self.studio = Default::default();
                 self.studio_session = Default::default();
                 self.dj_progress = Default::default();
@@ -16757,6 +16838,11 @@ impl App {
             Action::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Action::ChooseLocalFilesFolder => self.backend.choose_local_files_folder(),
             Action::ForgetLocalFilesFolder => self.set_local_files_folder(None),
+            Action::RemoveMusicFolder(path) => {
+                let mut roots = self.settings.music_folders();
+                roots.retain(|p| p != &path);
+                self.update_music_folders(roots);
+            }
             Action::OpenLocalFilesFolder => {
                 if let Some(folder) = self.settings.local_files_folder() {
                     self.open_folder(folder);
@@ -17878,6 +17964,7 @@ impl App {
                 account_language: self.account_language.clone(),
                 dj_heard: self.dj_heard.clone(),
                 dj_profile: self.dj_profile.clone(),
+                seen_releases: self.seen_releases.clone(),
                 studio: self.studio.clone(),
                 folder_colors: self.folder_colors.clone(),
                 last_page: Some(self.page().encode()),
@@ -18406,7 +18493,7 @@ pub fn engine_config(
         audio_cache_dir: settings.audio_cache.then(|| dirs.audio_cache_dir()),
         audio_cache_limit: Some(settings.audio_cache_mb.max(64) * 1024 * 1024),
         proxy,
-        local_files: settings.local_files_folder(),
+        local_files: settings.music_folders(),
     }
 }
 
@@ -18752,7 +18839,7 @@ fn cap_liked_uris(mut uris: Vec<String>, start: usize, shuffle: bool) -> Vec<Str
 }
 
 /// The most songs any other plain track list hands the player.
-const MAX_PLAYED_URIS: usize = 500;
+pub(crate) const MAX_PLAYED_URIS: usize = 500;
 
 /// Caps large track lists at 500 items starting from the selected row.
 fn cap_uris(uris: &[String], index: u32) -> (Vec<String>, u32) {
@@ -22838,6 +22925,199 @@ mod tests {
         }
     }
 
+    #[test]
+    fn dj_draft_preserves_occurrences_and_filters_across_three_modes() {
+        use crate::set::{Edit, Mode};
+        let mut app = headless_app();
+        let generate = |i: usize| {
+            let mut item = song(&format!("spotify:track:{i}"));
+            item.artists.push(crate::api::models::ArtistRef {
+                id: Some(format!("a{}", i % 37)),
+                ..Default::default()
+            });
+            item
+        };
+        let count_known = |a: &App| {
+            a.draft
+                .rows
+                .iter()
+                .filter(|s| s.source == crate::set::Source::Top)
+                .count()
+        };
+        let order = |a: &App| {
+            a.draft
+                .rows
+                .iter()
+                .map(|s| s.track.uri.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut input: Vec<_> = (0..30).map(generate).collect();
+        input[12] = input[5].clone();
+        input[19] = input[6].clone();
+        app.edit_set(Edit::Add(input));
+        for i in [0, 2, 7, 23, 29] {
+            app.draft.rows[i].selected = true;
+        }
+        app.edit_set(Edit::Pin);
+        for r in &mut app.draft.rows {
+            r.selected = false;
+        }
+        app.home.top_tracks = Loadable::Loaded((100..250).map(generate).collect());
+        app.home.recommendations = Loadable::Loaded((250..400).map(generate).collect());
+        app.dj_profile
+            .blocked_artists
+            .insert("a1".into(), "artist".into());
+        app.dj_profile.skipped.push(generate(106).uri);
+        app.dj_profile.check_day();
+        app.dj_profile
+            .today
+            .insert(generate(271).uri, "skip".into());
+        app.dj_heard.push(generate(109).uri);
+        let original = order(&app);
+        let mut totals = Vec::new();
+        for mode in [Mode::Familiar, Mode::Balanced, Mode::Discover] {
+            app.draft.mode = mode;
+            let mut familiar = 0;
+            let start = std::time::Instant::now();
+            for _ in 0..100 {
+                app.edit_set(Edit::Fill);
+                assert_eq!(app.draft.rows.len(), 30);
+                for (i, s) in app.draft.rows.iter().enumerate() {
+                    if [0, 2, 5, 6, 7, 12, 19, 23, 29].contains(&i) {
+                        assert_eq!(s.track.uri, original[i]);
+                    } else {
+                        assert!(!app.dj_profile.excludes(&s.track));
+                        assert!(!app.dj_profile.skipped.contains(&s.track.uri));
+                        assert!(!app.dj_heard.contains(&s.track.uri));
+                    }
+                }
+                for pair in app.draft.rows.windows(2) {
+                    assert_ne!(pair[0].track.artists[0].id, pair[1].track.artists[0].id);
+                }
+                familiar += count_known(&app);
+            }
+            eprintln!("{mode:?} 100 fills {:?}, {familiar} known", start.elapsed());
+            totals.push(familiar);
+        }
+        assert!(totals[0] > totals[1] && totals[1] > totals[2]);
+        let before = order(&app);
+        app.draft.rows[9].selected = true;
+        app.edit_set(Edit::Replace);
+        let after = order(&app);
+        assert_eq!(before.iter().zip(&after).filter(|(a, b)| a != b).count(), 1);
+        app.edit_set(Edit::Undo);
+        assert_eq!(order(&app), before);
+        app.edit_set(Edit::Hide);
+        assert_eq!(app.draft.rows.len(), 29);
+        app.edit_set(Edit::Undo);
+        assert_eq!(order(&app), before);
+        app.draft.rows[10].selected = true;
+        app.edit_set(Edit::Up);
+        assert_eq!(order(&app)[8..10], before[9..11]);
+        app.edit_set(Edit::Down);
+        assert_eq!(order(&app), before);
+        assert!(app.actions.is_empty());
+        app.edit_set(Edit::Save);
+        assert!(
+            matches!(app.actions.last(),Some(Action::CreatePlaylist{public:false,add_uris,..}) if *add_uris==before)
+        );
+        app.edit_set(Edit::Play);
+        assert!(matches!(app.actions.last(),Some(Action::PlayUris{uris,index:0}) if *uris==before));
+    }
+
+    #[test]
+    fn set_preview_separates_same_name_playlists_and_rechecks_only_failures() {
+        use crate::set::{Edit, Status};
+        let mut app = headless_app();
+        app.user = Some(User {
+            id: "alice".into(),
+            ..Default::default()
+        });
+        app.library.playlists = Loadable::Loaded(
+            ["one", "two"]
+                .into_iter()
+                .map(|id| crate::api::models::Playlist {
+                    id: id.into(),
+                    name: "Twins".into(),
+                    collaborative: true,
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        app.edit_set(Edit::Add(vec![
+            song("spotify:track:x"),
+            song("spotify:track:y"),
+            song("spotify:track:y"),
+        ]));
+        for slot in &mut app.draft.rows {
+            slot.selected = true;
+        }
+        app.draft
+            .batch
+            .choices
+            .extend(["one".to_owned(), "two".to_owned()]);
+        app.edit_set(Edit::Preview);
+        let respond = |app: &mut App, id: &str, success: bool| {
+            let mut sent = app.backend.take_playlist_add_requests();
+            assert_eq!(sent.len(), 1);
+            let ApiRequest::CheckPlaylistDuplicates {
+                batch,
+                playlist_id,
+                playlist_name,
+                items,
+                position,
+            } = sent.remove(0)
+            else {
+                panic!("expected a preview")
+            };
+            assert_eq!(playlist_id, id);
+            assert_eq!(items.len(), 2);
+            app.handle_api(ApiResponse::PlaylistDuplicatesChecked {
+                batch,
+                playlist_id,
+                playlist_name,
+                items,
+                position,
+                result: if success {
+                    Ok(vec!["spotify:track:x".into()])
+                } else {
+                    Err(crate::api::ApiError::Network("offline".into()))
+                },
+            });
+        };
+        respond(&mut app, "one", true);
+        respond(&mut app, "two", false);
+        assert!(app.backend.take_playlist_add_requests().is_empty());
+        app.edit_set(Edit::Apply);
+        let mut sent = app.backend.take_playlist_add_requests();
+        assert_eq!(sent.len(), 1);
+        let ApiRequest::AddToPlaylist {
+            batch,
+            playlist_id,
+            uris,
+            ..
+        } = sent.remove(0)
+        else {
+            panic!("expected a write")
+        };
+        assert_eq!(playlist_id, "one");
+        assert_eq!(uris, ["spotify:track:y"]);
+        app.handle_api(ApiResponse::PlaylistItemsChanged {
+            batch,
+            id: playlist_id,
+            message: String::new(),
+            added: true,
+            result: Ok(None),
+        });
+        assert!(matches!(app.draft.batch.targets[0].status, Status::Done(1)));
+        app.edit_set(Edit::Retry("two".into()));
+        respond(&mut app, "two", true);
+        app.edit_set(Edit::Apply);
+        assert!(
+            matches!(app.backend.take_playlist_add_requests().as_slice(),[ApiRequest::AddToPlaylist{playlist_id,..}] if playlist_id=="two")
+        );
+    }
+
     fn cached_home() -> HomeSnapshot {
         HomeSnapshot {
             new_releases: None,
@@ -24328,6 +24608,7 @@ mod tests {
         app.library.playlists_whole = true;
         app.playlist_pages.get_mut("fresh").unwrap().pending_writes = 1;
         app.handle_api(ApiResponse::PlaylistItemsChanged {
+            batch: None,
             id: "fresh".into(),
             message: String::new(),
             added: false,
@@ -24407,6 +24688,7 @@ mod tests {
         });
         assert!(app.playlist_pages["road"].cover_read_at.is_none());
         app.handle_api(ApiResponse::PlaylistItemsChanged {
+            batch: None,
             id: "road".into(),
             message: String::new(),
             added: true,
@@ -30956,7 +31238,7 @@ mod tests {
             let transfers = app.backend.take_transfer_requests();
             if hands_over {
                 assert!(
-                    matches!(transfers.as_slice(), [ApiRequest::Transfer { device_id, play: true }] if device_id == "own"),
+                    matches!(transfers.as_slice(), [ApiRequest::Transfer { device_id, play: true,.. }] if device_id == "own"),
                     "{transfers:?}"
                 );
                 app.apply(
@@ -31025,6 +31307,7 @@ mod tests {
         app.local_device_id = Some("built-in".into());
         let answer = |app: &mut App| {
             app.handle_api(ApiResponse::Transferred {
+                generation: app.transfer_generation,
                 device_id: "own".into(),
                 result: Ok(()),
             });
@@ -31119,6 +31402,7 @@ mod tests {
             };
             app.transfer_remote("own".into(), true);
             app.handle_api(ApiResponse::Transferred {
+                generation: app.transfer_generation,
                 device_id: "own".into(),
                 result: Err(crate::api::ApiError::Status {
                     status: 502,
@@ -32159,6 +32443,7 @@ mod tests {
             }
             app.backend.take_remote_play_requests();
             app.handle_api(ApiResponse::Transferred {
+                generation: app.transfer_generation,
                 device_id: "own".into(),
                 result: Err(crate::api::ApiError::Status {
                     status: 500,
@@ -37509,6 +37794,7 @@ mod tests {
         ];
         assert_eq!(rows(&app), expected);
         app.handle_api(ApiResponse::PlaylistItemsChanged {
+            batch: None,
             id: "edited".into(),
             message: String::new(),
             added: false,
@@ -37537,6 +37823,7 @@ mod tests {
         }
         assert_eq!(rows(&app), expected, "one write is still pending");
         app.handle_api(ApiResponse::PlaylistItemsChanged {
+            batch: None,
             id: "edited".into(),
             message: String::new(),
             added: false,
@@ -38117,6 +38404,7 @@ mod tests {
             result: Err(crate::api::ApiError::RateLimited),
         });
         app.handle_api(ApiResponse::Transferred {
+            generation: app.transfer_generation,
             device_id: "phone".into(),
             result: Err(crate::api::ApiError::RateLimited),
         });
@@ -38139,10 +38427,35 @@ mod tests {
         assert!(!app.remote_poll_pending, "back to 15s once the window ends");
 
         app.handle_api(ApiResponse::Transferred {
+            generation: app.transfer_generation,
             device_id: "phone".into(),
             result: Ok(()),
         });
         assert_eq!(app.remote_poll_interval(), (REMOTE_POLL_ACTIVE, false));
+    }
+
+    #[test]
+    fn only_latest_of_fifty_device_round_trips_can_complete() {
+        let mut app = headless_app();
+        for i in 0..50 {
+            app.transfer_remote("a".into(), false);
+            let first = app.transfer_generation;
+            app.transfer_remote("b".into(), true);
+            app.transfer_remote("a".into(), false);
+            app.soloist_handback = true;
+            app.handle_api(switch_answer(
+                first,
+                "a",
+                if i % 2 == 0 { None } else { Some(404) },
+            ));
+            app.handle_api(switch_answer(first + 1, "b", Some(500)));
+            assert_eq!(app.transferring_to.as_deref(), Some("a"));
+            assert!(app.soloist_handback);
+            app.handle_api(switch_answer(app.transfer_generation, "a", None));
+            assert_eq!(app.selected_device.as_deref(), Some("a"));
+            assert!(app.transferring_to.is_none());
+            assert!(!app.soloist_handback);
+        }
     }
 
     fn echo_dot() -> Device {
@@ -38154,8 +38467,9 @@ mod tests {
         }
     }
 
-    fn switch_answer(device: &str, status: Option<u16>) -> ApiResponse {
+    fn switch_answer(generation: u64, device: &str, status: Option<u16>) -> ApiResponse {
         ApiResponse::Transferred {
+            generation,
             device_id: device.into(),
             result: match status {
                 None => Ok(()),
@@ -38177,7 +38491,7 @@ mod tests {
         app.local_ready = false;
         app.transfer_remote("echo".into(), true);
         app.backend.take_transfer_requests();
-        app.handle_api(switch_answer("echo", Some(404)));
+        app.handle_api(switch_answer(app.transfer_generation, "echo", Some(404)));
         assert!(app.waking_device.is_some());
         assert!(app.toasts.is_empty(), "nothing is reported yet");
         app
@@ -38204,16 +38518,16 @@ mod tests {
             assert!(
                 matches!(
                     app.backend.take_transfer_requests().as_slice(),
-                    [ApiRequest::Transfer { device_id, play: true }] if device_id == "echo"
+                    [ApiRequest::Transfer { device_id, play: true,.. }] if device_id == "echo"
                 ),
                 "one try at a time"
             );
-            app.handle_api(switch_answer("echo", Some(404)));
+            app.handle_api(switch_answer(app.transfer_generation, "echo", Some(404)));
         }
         assert!(app.toasts.is_empty());
         assert_eq!(app.target(), Target::Remote(Some("echo".into())));
 
-        app.handle_api(switch_answer("echo", None));
+        app.handle_api(switch_answer(app.transfer_generation, "echo", None));
         assert!(app.waking_device.is_none());
         assert_eq!(app.selected_device.as_deref(), Some("echo"));
         assert!(app.toasts.is_empty());
@@ -38233,7 +38547,7 @@ mod tests {
         assert!(app.waking_device.is_none());
         assert_eq!(app.selected_device, None);
         assert_eq!(app.toasts.len(), 1);
-        app.handle_api(switch_answer("echo", Some(404)));
+        app.handle_api(switch_answer(app.transfer_generation, "echo", Some(404)));
         assert!(app.waking_device.is_none());
         assert_eq!(app.toasts.len(), 1, "the late answer is not reported");
     }
@@ -38243,13 +38557,13 @@ mod tests {
         let mut app = app_waking_an_echo();
         app.waking_device.as_mut().unwrap().since = Instant::now() - DEVICE_WAKE_TIMEOUT;
         retry_now(&mut app);
-        app.handle_api(switch_answer("echo", Some(404)));
+        app.handle_api(switch_answer(app.transfer_generation, "echo", Some(404)));
         assert!(app.waking_device.is_none());
         assert_eq!(app.toasts.len(), 1);
 
         let mut app = app_waking_an_echo();
         retry_now(&mut app);
-        app.handle_api(switch_answer("echo", Some(500)));
+        app.handle_api(switch_answer(app.transfer_generation, "echo", Some(500)));
         assert!(app.waking_device.is_none());
         assert_eq!(app.toasts.len(), 1);
 
@@ -38269,7 +38583,7 @@ mod tests {
         let mut app = app_waking_an_echo();
         app.transfer("phone".into());
         assert!(app.waking_device.is_none());
-        app.handle_api(switch_answer("echo", Some(404)));
+        app.handle_api(switch_answer(app.transfer_generation, "echo", Some(404)));
         assert!(app.waking_device.is_none());
         assert!(app.toasts.is_empty());
         assert_eq!(app.selected_device.as_deref(), Some("phone"));
@@ -38282,13 +38596,13 @@ mod tests {
         let mut app = app_waking_an_echo();
         app.transfer_remote("echo".into(), true);
         app.play_request(PlayRequest::context("spotify:playlist:pl0"), false);
-        app.handle_api(switch_answer("echo", Some(404)));
+        app.handle_api(switch_answer(app.transfer_generation, "echo", Some(404)));
         assert!(app.waking_device.is_none(), "the song itself goes there");
 
         let mut app = app_waking_an_echo();
         app.reset_data();
         assert!(app.waking_device.is_none());
-        app.handle_api(switch_answer("echo", Some(404)));
+        app.handle_api(switch_answer(app.transfer_generation, "echo", Some(404)));
         assert!(app.waking_device.is_none());
         assert!(app.toasts.is_empty());
     }
@@ -38324,7 +38638,7 @@ mod tests {
                 received_at: Instant::now(),
             });
             app.transfer_remote("echo".into(), true);
-            app.handle_api(switch_answer("echo", Some(404)));
+            app.handle_api(switch_answer(app.transfer_generation, "echo", Some(404)));
             app.backend.take_transfer_requests();
             assert!(app.waking_device.is_some());
             app
@@ -38332,7 +38646,7 @@ mod tests {
         let ended = |app: &mut App| {
             assert!(app.waking_device.is_none());
             assert_eq!(app.selected_device.as_deref(), Some("phone"));
-            app.handle_api(switch_answer("echo", Some(404)));
+            app.handle_api(switch_answer(app.transfer_generation, "echo", Some(404)));
             app.retry_waking_device(&egui::Context::default());
             assert!(app.backend.take_transfer_requests().is_empty());
             assert!(app.toasts.is_empty());
@@ -38348,7 +38662,7 @@ mod tests {
         poll(&mut app, "tv");
         assert!(app.waking_device.is_some(), "it played there all along");
         retry_now(&mut app);
-        app.handle_api(switch_answer("echo", Some(404)));
+        app.handle_api(switch_answer(app.transfer_generation, "echo", Some(404)));
         app.backend.take_transfer_requests();
         poll(&mut app, "tv");
         assert!(app.waking_device.is_some(), "after another try too");
@@ -39804,6 +40118,7 @@ mod tests {
         );
 
         app.handle_api(ApiResponse::PlaylistItemsChanged {
+            batch: None,
             id: "changed".into(),
             message: "Added to Playlist".into(),
             added: false,
@@ -39894,6 +40209,7 @@ mod tests {
         app.tick_undo();
         assert_eq!(app.playlist_pages["p"].items.items.len(), 2);
         app.handle_api(ApiResponse::PlaylistItemsChanged {
+            batch: None,
             id: "p".into(),
             message: String::new(),
             added: false,
@@ -39982,6 +40298,7 @@ mod tests {
         assert_eq!(page.cache_saved_through, None);
 
         app.handle_api(ApiResponse::PlaylistItemsChanged {
+            batch: None,
             id: "best".into(),
             message: "Added to The best music ever".into(),
             added: false,
@@ -40058,6 +40375,7 @@ mod tests {
             &egui::Context::default(),
         );
         app.handle_api(ApiResponse::PlaylistItemsChanged {
+            batch: None,
             id: "best".into(),
             message: String::new(),
             added: false,
@@ -40125,6 +40443,7 @@ mod tests {
             let mut sent = app.backend.take_playlist_add_requests();
             assert_eq!(sent.len(), 1);
             let ApiRequest::CheckPlaylistDuplicates {
+                batch: None,
                 playlist_id,
                 playlist_name,
                 items,
@@ -40135,6 +40454,7 @@ mod tests {
             };
             assert_eq!(requested, Some(position));
             app.handle_api(ApiResponse::PlaylistDuplicatesChecked {
+                batch: None,
                 playlist_id,
                 playlist_name,
                 items,
@@ -40194,6 +40514,7 @@ mod tests {
                 held
             );
             app.handle_api(ApiResponse::PlaylistItemsChanged {
+                batch: None,
                 id: "target".into(),
                 message: String::new(),
                 added: false,
@@ -40332,6 +40653,7 @@ mod tests {
                     let requests = app.backend.take_playlist_add_requests();
                     let [
                         ApiRequest::CheckPlaylistDuplicates {
+                            batch: None,
                             playlist_id,
                             playlist_name,
                             items,
@@ -40350,6 +40672,7 @@ mod tests {
                         .map(str::to_string)
                         .collect();
                     app.handle_api(ApiResponse::PlaylistDuplicatesChecked {
+                        batch: None,
                         playlist_id: playlist_id.clone(),
                         playlist_name: playlist_name.clone(),
                         items: items.clone(),
@@ -40654,6 +40977,7 @@ mod tests {
                 if uris == &["spotify:track:aaa", "spotify:track:bbb"]
         ));
         app.handle_api(ApiResponse::PlaylistItemsChanged {
+            batch: None,
             id: "target".into(),
             message: String::new(),
             added: false,
@@ -41069,6 +41393,7 @@ mod tests {
         app.reload(Page::Playlist("edited".into()));
         assert!(app.backend.take_playlist_item_requests().is_empty());
         app.handle_api(ApiResponse::PlaylistItemsChanged {
+            batch: None,
             id: "edited".into(),
             message: String::new(),
             added: false,
@@ -41144,6 +41469,7 @@ mod tests {
             }),
         };
         app.handle_api(ApiResponse::PlaylistItemsChanged {
+            batch: None,
             id: "edited".into(),
             message: String::new(),
             added: false,
@@ -41153,6 +41479,7 @@ mod tests {
         assert_eq!(app.playlist_pages["edited"].items.total, Some(3));
         assert!(app.backend.take_playlist_item_requests().is_empty());
         app.handle_api(ApiResponse::PlaylistItemsChanged {
+            batch: None,
             id: "edited".into(),
             message: String::new(),
             added: false,
@@ -41424,6 +41751,7 @@ mod tests {
             },
         );
         app.handle_api(ApiResponse::PlaylistItemsChanged {
+            batch: None,
             id: "best".into(),
             message: String::new(),
             added: false,
@@ -41583,6 +41911,7 @@ mod tests {
                     [ApiRequest::CheckPlaylistDuplicates { .. }]
                 ));
                 app.handle_api(ApiResponse::PlaylistDuplicatesChecked {
+                    batch: None,
                     playlist_id: "target".into(),
                     playlist_name: "Target".into(),
                     items: items.clone(),
@@ -41632,6 +41961,7 @@ mod tests {
         app.playlist_busy = true;
 
         app.handle_api(ApiResponse::PlaylistDuplicatesChecked {
+            batch: None,
             position: None,
             playlist_id: "mix".into(),
             playlist_name: "Night mix".into(),
@@ -41680,6 +42010,7 @@ mod tests {
         app.playlist_busy = true;
 
         app.handle_api(ApiResponse::PlaylistDuplicatesChecked {
+            batch: None,
             position: None,
             playlist_id: "mix".into(),
             playlist_name: "Night mix".into(),
@@ -41751,6 +42082,7 @@ mod tests {
                 vec![item.uri().to_string()]
             };
             app.handle_api(ApiResponse::PlaylistDuplicatesChecked {
+                batch: None,
                 position: None,
                 playlist_id: id.into(),
                 playlist_name: name.into(),
@@ -41797,6 +42129,7 @@ mod tests {
         });
 
         app.handle_api(ApiResponse::PlaylistDuplicatesChecked {
+            batch: None,
             position: None,
             playlist_id: "mix".into(),
             playlist_name: "Mix".into(),
@@ -41880,6 +42213,7 @@ mod tests {
                 }),
             };
             let written = ApiResponse::PlaylistItemsChanged {
+                batch: None,
                 added: false,
                 id: "radio".into(),
                 message: String::new(),
@@ -41944,6 +42278,7 @@ mod tests {
     fn a_new_playlist_whose_snapshot_never_catches_up_still_loads() {
         let mut app = app_creating_a_playlist_with_songs();
         app.handle_api(ApiResponse::PlaylistItemsChanged {
+            batch: None,
             added: false,
             id: "radio".into(),
             message: String::new(),
@@ -41980,6 +42315,7 @@ mod tests {
     fn a_new_playlist_read_again_after_a_failure_still_loads() {
         let mut app = app_creating_a_playlist_with_songs();
         app.handle_api(ApiResponse::PlaylistItemsChanged {
+            batch: None,
             added: false,
             id: "radio".into(),
             message: String::new(),
@@ -42129,6 +42465,7 @@ mod tests {
         assert_eq!(app.playlist_pages["mix"].cache_saved_through, None);
         for (snapshot, saved) in [("first-write", None), ("both-writes", None)] {
             app.handle_api(ApiResponse::PlaylistItemsChanged {
+                batch: None,
                 id: "mix".into(),
                 message: String::new(),
                 added: false,
@@ -42687,11 +43024,14 @@ mod tests {
         )])));
         // A scan of a folder since replaced is ignored.
         app.handle_backend_events(vec![Event::LocalFiles {
-            folder: "/elsewhere".into(),
+            folders: vec!["/elsewhere".into()],
             uris: Arc::clone(&uris),
         }]);
         assert!(app.local_files.is_none());
-        app.handle_backend_events(vec![Event::LocalFiles { folder, uris }]);
+        app.handle_backend_events(vec![Event::LocalFiles {
+            folders: vec![folder],
+            uris,
+        }]);
         assert!(app.row_playable(&held));
         // Only the player's own lookup, empty here, can take another spelling.
         assert!(!app.row_playable(&spelled));
@@ -48052,7 +48392,7 @@ mod tests {
             assert!(
                 matches!(
                     transfers.as_slice(),
-                    [ApiRequest::Transfer { device_id, play: sent }]
+                    [ApiRequest::Transfer { device_id, play: sent,.. }]
                         if Some(device_id) == speaker.device_id.as_ref() && *sent == play
                 ),
                 "{at_click} {at_transfer}: {transfers:?}"

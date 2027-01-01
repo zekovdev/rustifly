@@ -1369,6 +1369,17 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 app.library.filter = "No matching playlist".into();
             }
             "queue" => app.show_queue_panel = true,
+            "set" => {
+                app.edit_set(crate::set::Edit::Import);
+                if let Some(first) = app.draft.rows.first_mut() {
+                    first.pinned = true;
+                }
+            }
+            "info" => {
+                app.show_queue_panel = true;
+                app.queue_tab = QueueTab::Info;
+            }
+            "dual" => app.show_queue_panel = true,
             "friends" => {
                 app.show_friends_panel = true;
                 app.friends = Loadable::Loaded(demo_friends());
@@ -1694,6 +1705,13 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     kind: "speaker".into(),
                     ..Default::default()
                 }));
+            }
+            "pick-playlist" => {
+                app.dialog = Some(Dialog::PickPlaylist {
+                    item: std::sync::Arc::new(PlayableItem::Track(track(1))),
+                    query: String::new(),
+                    focus: true,
+                })
             }
             "shortcuts" => app.dialog = Some(Dialog::Shortcuts),
             // The Go to palette. `palette=QUERY` opens it with that text
@@ -2032,7 +2050,12 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
     }
     // Fixtures assign panel flags directly, bypassing the toggles' mutual
     // exclusion: the queue wins, so staged states never show both panels.
-    if app.show_queue_panel {
+    if app.show_queue_panel
+        && !show
+            .unwrap_or_default()
+            .split(',')
+            .any(|flag| flag == "dual")
+    {
         app.show_lyrics_panel = false;
     }
 }

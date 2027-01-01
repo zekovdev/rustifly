@@ -1,5 +1,6 @@
 //! The playback queue, as a page or as a side panel.
 
+mod set;
 use std::sync::Arc;
 
 use egui::{Align, Layout, Margin, Rect, UiBuilder};
@@ -39,7 +40,13 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         "queue-panel",
         theme::SIDE_PANEL_MIN_WIDTH..=560.0,
         app.settings.queue_width,
-        ui.available_width() - super::topbar::least_width(ui.ctx()),
+        ui.available_width()
+            - super::topbar::least_width(ui.ctx())
+            - if app.show_lyrics_panel {
+                theme::SIDE_PANEL_MIN_WIDTH
+            } else {
+                0.
+            },
     );
     let panel = egui::Panel::right("queue-panel")
         .resizable(true)
@@ -90,6 +97,8 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                 &[
                     (QueueTab::Queue, &gettext(app.locale, "Next up")),
                     (QueueTab::Recents, &gettext(app.locale, "Recent")),
+                    (QueueTab::Set, "Set"),
+                    (QueueTab::Info, "Info"),
                 ],
                 tab,
             );
@@ -116,6 +125,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                 ui,
                 "queue-panel-scroll",
                 egui::ScrollArea::vertical()
+                    .id_salt(app.queue_tab.encode())
                     .auto_shrink([false, false])
                     // Keep rows and headings clear of the scroll bar.
                     .content_margin(egui::Margin {
@@ -128,6 +138,8 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                 |ui| match app.queue_tab {
                     QueueTab::Queue => contents(app, ui, true),
                     QueueTab::Recents => recents_contents(app, ui),
+                    QueueTab::Set => set::show(app, ui),
+                    QueueTab::Info => set::info(app, ui),
                 },
             );
         })
@@ -223,6 +235,8 @@ pub fn fullscreen_column(app: &mut App, ui: &mut egui::Ui) {
                 &[
                     (QueueTab::Queue, &gettext(app.locale, "Queue")),
                     (QueueTab::Recents, &gettext(app.locale, "Recent")),
+                    (QueueTab::Set, "Set"),
+                    (QueueTab::Info, "Info"),
                 ],
                 tab,
             );
@@ -263,6 +277,7 @@ pub fn fullscreen_column(app: &mut App, ui: &mut egui::Ui) {
         ui,
         "queue-fullscreen-scroll",
         egui::ScrollArea::vertical()
+            .id_salt(app.queue_tab.encode())
             .auto_shrink([false, false])
             // Keep rows and headings clear of the scroll bar.
             .content_margin(egui::Margin {
@@ -275,6 +290,8 @@ pub fn fullscreen_column(app: &mut App, ui: &mut egui::Ui) {
         |ui| match app.queue_tab {
             QueueTab::Queue => contents(app, ui, true),
             QueueTab::Recents => recents_contents(app, ui),
+            QueueTab::Set => set::show(app, ui),
+            QueueTab::Info => set::info(app, ui),
         },
     );
 }

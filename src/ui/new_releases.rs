@@ -81,6 +81,65 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
             return;
         }
     };
+    if !app.home.new_releases_loading
+        && let Some(albums) = app.home.new_releases.get().filter(|a| !a.is_empty())
+    {
+        let version = app.home.new_releases_generation;
+        let (saved, previous) = app.release_visit.get_or_insert_with(|| {
+            (
+                version.wrapping_sub(1),
+                app.seen_releases.iter().cloned().collect(),
+            )
+        });
+        if *saved != version {
+            *saved = version;
+            let ids: Vec<_> = albums.iter().map(|a| a.id.clone()).collect();
+            if ids != app.seen_releases {
+                app.seen_releases = ids;
+                app.session_dirty = true;
+            }
+        }
+        let de = locale == crate::i18n::Locale::German;
+        let new = albums
+            .iter()
+            .filter(|a| !previous.is_empty() && !previous.contains(&a.id));
+        let n = new.clone().count();
+        if n > 0 {
+            ui.collapsing(
+                format!(
+                    "{} · {n}",
+                    if de {
+                        "Seit deinem letzten Besuch"
+                    } else {
+                        "Since your last visit"
+                    }
+                ),
+                |ui| {
+                    for a in new {
+                        ui.push_id(&a.id, |ui| {
+                            if theme::link(
+                                ui,
+                                format!(
+                                    "{} · {}",
+                                    a.name,
+                                    crate::api::models::join_names(
+                                        a.artists.iter().map(|a| a.name.as_str())
+                                    )
+                                ),
+                                theme::semibold(14.),
+                                palette.accent,
+                            )
+                            .clicked()
+                            {
+                                app.actions.push(Action::Open(Page::Album(a.id.clone())));
+                            }
+                        });
+                    }
+                },
+            );
+            ui.add_space(8.);
+        }
+    }
     let count = u32::try_from(tracks.len()).unwrap_or(u32::MAX);
     let duration = tracks
         .iter()

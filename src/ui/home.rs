@@ -293,6 +293,17 @@ fn tiles_with_art(app: &App, width: f32, count: usize) -> Vec<Tile> {
         }
         let track = &play.track;
         let context = play.context.as_ref().map(|context| context.uri.as_str());
+        // Long listening sessions often repeat one playlist or album. Avoid
+        // resolving it and allocating its strings again on every frame.
+        if let Some(uri) = context
+            && (uri.starts_with("spotify:playlist:")
+                || uri.starts_with("spotify:album:")
+                || uri.starts_with("spotify:artist:")
+                || uri.starts_with("spotify:show:"))
+            && tiles.iter().any(|tile| tile.uri.as_deref() == Some(uri))
+        {
+            continue;
+        }
         let tile = match context.map(|uri| (uri, uri.rsplit(':').next().unwrap_or(""))) {
             Some((uri, _)) if uri.ends_with(":collection") => Some(liked_tile()),
             Some((uri, id)) if uri.starts_with("spotify:playlist:") => {

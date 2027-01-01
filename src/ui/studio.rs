@@ -447,6 +447,10 @@ fn dj(app: &mut App, ui: &mut Ui) -> bool {
         });
     }
     let profile = &mut app.dj_profile;
+    if !profile.today.is_empty() {
+        profile.check_day();
+        dirty |= profile.today.is_empty();
+    }
     dirty |= ui
         .checkbox(
             &mut profile.random,
@@ -480,6 +484,27 @@ fn dj(app: &mut App, ui: &mut Ui) -> bool {
             dirty = true;
         }
     });
+    for (name, list) in [
+        (t("Heute ausgelassen", "Skipped today"), &mut profile.today),
+        (
+            t("Gesperrte Künstler", "Blocked artists"),
+            &mut profile.blocked_artists,
+        ),
+    ] {
+        if !list.is_empty() {
+            ui.collapsing(format!("{name} · {}", list.len()), |ui| {
+                list.retain(|key, value| {
+                    let remove = ui
+                        .push_id(key, |ui| {
+                            theme::choice(ui, false, format!("{value}  ×")).clicked()
+                        })
+                        .inner;
+                    dirty |= remove;
+                    !remove
+                });
+            });
+        }
+    }
     if !profile.banned.is_empty() {
         ui.collapsing(
             format!("{} · {}", t("Gesperrt", "Blocked"), profile.banned.len()),

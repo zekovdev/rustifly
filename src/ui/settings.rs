@@ -165,7 +165,15 @@ fn local_files_detail(app: &App) -> String {
         )
         .into_owned();
     };
-    let folder = folder.display().to_string();
+    let folder = if app.settings.more_music_folders.is_empty() {
+        folder.display().to_string()
+    } else {
+        format!(
+            "{} (+{})",
+            folder.display(),
+            app.settings.more_music_folders.len()
+        )
+    };
     match &app.local_files {
         Some((_, uris)) => ngettext(
             locale,
@@ -1160,7 +1168,16 @@ fn sections(app: &mut App, ui: &mut egui::Ui, filter: &str, area: Option<Area>) 
                     }
                 });
             });
-            let choose_folder = gettext(locale, "Choose folder");
+            let multiple = !app.settings.more_music_folders.is_empty();
+            let choose_folder = if app.settings.local_files_folder().is_some() {
+                std::borrow::Cow::Borrowed(if locale == crate::i18n::Locale::German {
+                    "Ordner hinzufügen"
+                } else {
+                    "Add folder"
+                })
+            } else {
+                gettext(locale, "Choose folder")
+            };
             let remove_folder = gettext(locale, "Remove");
             let has_folder = app.settings.local_files_folder().is_some();
             // Pill buttons are a little wider than soft ones; the open
@@ -1186,7 +1203,9 @@ fn sections(app: &mut App, ui: &mut egui::Ui, filter: &str, area: Option<Area>) 
                     // The control area lays out right-to-left: add the rightmost item first.
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if has_folder {
-                        if theme::pill_button(ui, &palette, &remove_folder, false).clicked() {
+                        if !multiple
+                            && theme::pill_button(ui, &palette, &remove_folder, false).clicked()
+                        {
                             app.actions.push(Action::ForgetLocalFilesFolder);
                         }
                         if theme::soft_button(
@@ -1206,6 +1225,25 @@ fn sections(app: &mut App, ui: &mut egui::Ui, filter: &str, area: Option<Area>) 
                     }
                 },
             );
+            if multiple && needle.is_empty() {
+                for root in app.settings.music_folders() {
+                    ui.horizontal_wrapped(|ui| {
+                        if theme::icon_button(
+                            ui,
+                            Icon::Minus,
+                            16.,
+                            palette.secondary,
+                            palette.text,
+                            &remove_folder,
+                        )
+                        .clicked()
+                        {
+                            app.actions.push(Action::RemoveMusicFolder(root.clone()));
+                        }
+                        ui.label(root.display().to_string());
+                    });
+                }
+            }
             filtered_row(ui, &palette, &needle, &playback, &playback_rows[8], |ui| {
                 // The control area lays out right-to-left: add the rightmost item first.
                 ui.horizontal(|ui| {

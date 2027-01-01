@@ -27,7 +27,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     // click-outside closing, and focus kept inside.
     let mut open = true;
     let done = std::cell::Cell::new(false);
-    let width = if matches!(dialog, Dialog::Shortcuts) {
+    let mut choosing = false;
+    let width = if matches!(dialog, Dialog::PickPlaylist { .. }) {
+        300.0
+    } else if matches!(dialog, Dialog::Shortcuts) {
         (ctx.content_rect().width() - 88.0).clamp(240.0, 600.0)
     } else {
         420.0
@@ -71,6 +74,22 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             app.actions.push(Action::CloseDialog);
                         }
                     });
+                }
+                Dialog::PickPlaylist { item, mut query, focus } => {
+                    theme::text(ui, gettext(locale, "Add to playlist"), theme::bold(20.0), palette.text);
+                    ui.add_space(12.0);
+                    let before = app.actions.len();
+                    let field = super::widgets::playlist_picker(ui, app, std::slice::from_ref(item.as_ref()), &mut query, None);
+                    if focus { field.request_focus(); }
+                    if let Some(Dialog::PickPlaylist { query: q, focus: f, .. }) = &mut app.dialog {
+                        *q = query;
+                        *f = false;
+                    }
+                    if matches!(app.actions.get(before), Some(Action::AddToPlaylist { .. } | Action::ShowDialog(_))) {
+                        // Close this picker before opening a possible duplicate confirmation.
+                        app.actions.insert(before, Action::CloseDialog);
+                        choosing = true;
+                    }
                 }
                 Dialog::CreatePlaylist { .. } => create_playlist(app, ui),
                 Dialog::EditPlaylist { .. } => edit_playlist(app, ui),
@@ -253,7 +272,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     if let Some(surface) = &response.response {
         app.dialog_rect = Some(surface.rect);
     }
-    if response.closed || !open || done.get() {
+    if !choosing && (response.closed || !open || done.get()) {
         app.actions.push(Action::CloseDialog);
     }
 }

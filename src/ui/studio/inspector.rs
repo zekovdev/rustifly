@@ -35,7 +35,14 @@ pub(in crate::ui) fn show(app: &App, ui: &mut Ui) {
                 theme::icon(ui, theme::Icon::AudioLines, 18., p.accent);
                 theme::text(ui, "Audio Inspector", theme::bold(17.), p.text);
             });
-            theme::text(ui, signal, theme::bold(20.), p.text);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(signal)
+                        .font(theme::bold(20.))
+                        .color(p.text),
+                )
+                .wrap(),
+            );
             let device = now
                 .as_ref()
                 .and_then(|n| n.device_name.as_deref())
@@ -49,6 +56,19 @@ pub(in crate::ui) fn show(app: &App, ui: &mut Ui) {
             };
             ui.label(egui::RichText::new(format!("{route}  ·  {device}")).color(p.secondary));
             if local || solo {
+                let goal = if solo {
+                    match app.settings.soloist_quality {
+                        Some(5) => "Lossless",
+                        Some(4) => t("Sehr hoch", "Very high"),
+                        Some(3) => t("Hoch", "High"),
+                        Some(2) => "Normal",
+                        _ => t("Standard", "Default"),
+                    }
+                    .to_owned()
+                } else {
+                    format!("{} kbps", app.settings.native_format().0)
+                };
+                ui.label(format!("{}  ·  {goal}", t("Gewünscht", "Requested")));
                 let mode = app.settings.audio_engine.mode;
                 let profile = t("Klangprofil", "Sound profile");
                 ui.label(format!("{profile}  ·  {mode:?}"));

@@ -93,6 +93,9 @@ pub struct Profile {
     pub heard: Vec<String>,
     pub skipped: Vec<String>,
     pub banned: BTreeMap<String, String>,
+    pub blocked_artists: BTreeMap<String, String>,
+    pub skip_day: String,
+    pub today: BTreeMap<String, String>,
     pub random: bool,
     pub flow: i8,
     pub daypart: bool,
@@ -112,6 +115,9 @@ impl Default for Profile {
             heard: Vec::new(),
             skipped: Vec::new(),
             banned: BTreeMap::new(),
+            blocked_artists: Default::default(),
+            skip_day: String::new(),
+            today: Default::default(),
             random: false,
             flow: 0,
             daypart: false,
@@ -220,5 +226,24 @@ impl Profile {
         }
         let ratio = 100 - usize::from(self.discovery.min(100));
         (index + 1) * ratio / 100 > index * ratio / 100
+    }
+}
+
+impl Profile {
+    pub(crate) fn excludes(&self, track: &crate::api::models::Track) -> bool {
+        self.banned.contains_key(&track.uri)
+            || (self.today.contains_key(&track.uri)
+                && self.skip_day == jiff::ZonedDateTime::now().strftime("%F").to_string())
+            || track.artists.iter().any(|a| {
+                self.blocked_artists
+                    .contains_key(a.id.as_deref().unwrap_or(&a.name))
+            })
+    }
+    pub(crate) fn check_day(&mut self) {
+        let now = jiff::ZonedDateTime::now().strftime("%F").to_string();
+        if self.skip_day != now {
+            self.skip_day = now;
+            self.today.clear();
+        }
     }
 }

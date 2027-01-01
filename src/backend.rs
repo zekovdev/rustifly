@@ -58,8 +58,8 @@ const RADIO_TIMEOUT: Duration = Duration::from_secs(20);
 /// they play for, found exactly as the player finds them, so the songs a
 /// playlist lists that will play are the ones shown as playable, and each
 /// one's file can be read for its cover and lyrics.
-fn local_files(folder: &std::path::Path) -> crate::app::LocalFiles {
-    librespot_playback::local_file::create_local_file_lookup(&[folder.to_path_buf()]).into()
+fn local_files(folders: &[std::path::PathBuf]) -> crate::app::LocalFiles {
+    librespot_playback::local_file::create_local_file_lookup(folders).into()
 }
 /// Newest episodes read from each saved podcast for Home's podcast shelf.
 const HOME_EPISODES_PER_SHOW: u32 = 5;
@@ -296,6 +296,7 @@ pub enum ApiRequest {
         public: Option<bool>,
     },
     CheckPlaylistDuplicates {
+        batch: Option<u64>,
         playlist_id: String,
         playlist_name: String,
         items: Vec<PlayableItem>,
@@ -309,6 +310,7 @@ pub enum ApiRequest {
         uri: String,
     },
     AddToPlaylist {
+        batch: Option<u64>,
         playlist_id: String,
         playlist_name: String,
         uris: Vec<String>,
@@ -451,6 +453,7 @@ pub enum ApiRequest {
         repeat: String,
     },
     Transfer {
+        generation: u64,
         device_id: String,
         play: bool,
     },
@@ -594,6 +597,7 @@ pub enum ApiResponse {
         result: ApiResult<bool>,
     },
     PlaylistDuplicatesChecked {
+        batch: Option<u64>,
         playlist_id: String,
         playlist_name: String,
         items: Vec<PlayableItem>,
@@ -601,6 +605,7 @@ pub enum ApiResponse {
         result: ApiResult<Vec<String>>,
     },
     PlaylistItemsChanged {
+        batch: Option<u64>,
         id: String,
         message: String,
         /// Whether the write added songs, so the playlist has some even
@@ -741,6 +746,7 @@ pub enum ApiResponse {
         result: ApiResult<()>,
     },
     Transferred {
+        generation: u64,
         device_id: String,
         result: ApiResult<()>,
     },
@@ -855,7 +861,7 @@ pub enum Command {
     },
     /// Find the songs in the local files folder, off the UI thread, as the
     /// player does when it starts.
-    ScanLocalFiles(std::path::PathBuf),
+    ScanLocalFiles(Vec<std::path::PathBuf>),
     /// Start (or restart) the Web API sign-in in the browser.
     SignIn {
         request: u64,
@@ -1120,7 +1126,7 @@ pub enum Event {
     LocalFilesFolderChosen(Option<std::path::PathBuf>),
     /// The songs in `folder`, by the `spotify:local:` URIs they play for.
     LocalFiles {
-        folder: std::path::PathBuf,
+        folders: Vec<std::path::PathBuf>,
         uris: Arc<crate::app::LocalFiles>,
     },
     ProxyRestored {
@@ -2730,18 +2736,18 @@ impl Worker {
                         waker.wake();
                     });
                 }
-                Command::ScanLocalFiles(folder) => {
+                Command::ScanLocalFiles(folders) => {
                     let events = self.events.clone();
                     let waker = self.waker.clone();
                     tokio::spawn(async move {
-                        let scanned = folder.clone();
+                        let scanned = folders.clone();
                         let Ok(uris) =
                             tokio::task::spawn_blocking(move || local_files(&scanned)).await
                         else {
                             return;
                         };
                         let _ = events.send(Event::LocalFiles {
-                            folder,
+                            folders,
                             uris: Arc::new(uris),
                         });
                         waker.wake();
@@ -5247,6 +5253,7 @@ impl Worker {
     fn remove_playlist_rows(&self, playlist_id: String, rows: Vec<session_reads::RemovedRow>) {
         let answer = |id: String, result: Result<Option<String>, String>| {
             Event::Api(Box::new(ApiResponse::PlaylistItemsChanged {
+                batch: None,
                 id,
                 message: "Removed from playlist".to_string(),
                 added: false,
@@ -6313,6 +6320,7 @@ async fn handle(
     // the Web API pages fifty rows with every field, dozens of requests in a
     // row for a long list. The Web API still answers when the session cannot.
     if let ApiRequest::CheckPlaylistDuplicates {
+        batch,
         playlist_id,
         playlist_name,
         items,
@@ -6327,6 +6335,7 @@ async fn handle(
                 log::debug!("Spotify route operation=duplicate check source=session");
                 return (
                     ApiResponse::PlaylistDuplicatesChecked {
+                        batch: *batch,
                         result: Ok(duplicates),
                         playlist_id: playlist_id.clone(),
                         playlist_name: playlist_name.clone(),
@@ -6573,6 +6582,7 @@ async fn handle(
             id,
         },
         ApiRequest::CheckPlaylistDuplicates {
+            batch,
             playlist_id,
             playlist_name,
             items,
@@ -6580,6 +6590,7 @@ async fn handle(
         } => {
             let uris: Vec<String> = items.iter().map(|item| item.uri().to_string()).collect();
             ApiResponse::PlaylistDuplicatesChecked {
+                batch,
                 result: routed!(playlist_duplicates(&playlist_id, &uris)),
                 playlist_id,
                 playlist_name,
@@ -6588,11 +6599,13 @@ async fn handle(
             }
         }
         ApiRequest::AddToPlaylist {
+            batch,
             playlist_id,
             playlist_name,
             uris,
             position,
         } => ApiResponse::PlaylistItemsChanged {
+            batch,
             result: routed!(add_playlist_items(&playlist_id, &uris, position)),
             id: playlist_id,
             message: format!("Added to {playlist_name}"),
@@ -6611,6 +6624,7 @@ async fn handle(
                 }
             }
             ApiResponse::PlaylistItemsChanged {
+                batch: None,
                 result,
                 id: playlist_id,
                 message: format!("Added to {playlist_name}"),
@@ -6622,6 +6636,7 @@ async fn handle(
             uris,
             snapshot_id,
         } => ApiResponse::PlaylistItemsChanged {
+            batch: None,
             result: routed!(remove_playlist_items(
                 &playlist_id,
                 &uris,
@@ -6636,6 +6651,7 @@ async fn handle(
             moves,
             snapshot_id,
         } => ApiResponse::PlaylistItemsChanged {
+            batch: None,
             result: routed!(reorder_playlist(
                 &playlist_id,
                 &moves,
@@ -6906,7 +6922,12 @@ async fn handle(
             action: RemoteAction::Play,
             result: routed!(shuffle_play(device_id.as_deref(), &play)),
         },
-        ApiRequest::Transfer { device_id, play } => ApiResponse::Transferred {
+        ApiRequest::Transfer {
+            device_id,
+            play,
+            generation,
+        } => ApiResponse::Transferred {
+            generation,
             result: routed!(transfer(&device_id, play)),
             device_id,
         },
@@ -7045,9 +7066,14 @@ async fn over_connect(
                 result,
             }
         }
-        ApiRequest::Transfer { device_id, .. } => {
+        ApiRequest::Transfer {
+            device_id,
+            generation,
+            ..
+        } => {
             connect.restricted_target(Some(device_id))?;
             ApiResponse::Transferred {
+                generation: *generation,
                 result: connect.transfer(session, device_id).await,
                 device_id: device_id.clone(),
             }
@@ -10954,6 +10980,7 @@ mod session_tests {
             })
         );
         let duplicates = ApiRequest::CheckPlaylistDuplicates {
+            batch: None,
             playlist_id: "pl1".into(),
             playlist_name: "Mine".into(),
             items: Vec::new(),

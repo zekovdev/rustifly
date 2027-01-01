@@ -255,6 +255,8 @@ pub struct Settings {
     /// The folder, searched with its subfolders, that a playlist's
     /// `spotify:local:` songs play from; `None` plays none.
     pub local_files_folder: Option<String>,
+    #[serde(default)]
+    pub more_music_folders: Vec<String>,
     pub theme: ThemeChoice,
     /// The look of the whole window.
     pub skin: crate::skin::Skin,
@@ -439,6 +441,7 @@ impl Default for Settings {
             gapless: true,
             audio_device: None,
             local_files_folder: None,
+            more_music_folders: Vec::new(),
             audio_buffer_ms: default_buffer_ms(),
             audio_cache: true,
             audio_cache_mb: 1024,
@@ -533,6 +536,25 @@ impl Settings {
         }
     }
 
+    pub fn music_folders(&self) -> Vec<std::path::PathBuf> {
+        let mut roots = Vec::new();
+        for path in self
+            .local_files_folder
+            .iter()
+            .chain(&self.more_music_folders)
+            .filter(|p| !p.trim().is_empty())
+        {
+            let root = std::path::PathBuf::from(path);
+            if !roots
+                .iter()
+                .any(|r: &std::path::PathBuf| root.starts_with(r))
+            {
+                roots.retain(|r| !r.starts_with(&root));
+                roots.push(root);
+            }
+        }
+        roots
+    }
     /// The local files folder, when one is set.
     pub fn local_files_folder(&self) -> Option<std::path::PathBuf> {
         self.local_files_folder
@@ -1675,6 +1697,7 @@ pub struct SessionState {
     /// Tracks in recent DJ sets, oldest first.
     pub dj_heard: Vec<String>,
     pub dj_profile: crate::mix::Profile,
+    pub seen_releases: Vec<String>,
     pub studio: crate::studio::Studio,
     pub folder_colors: std::collections::BTreeMap<String, u8>,
     pub last_page: Option<String>,
@@ -1918,5 +1941,32 @@ mod session_tests {
         );
         assert!(crate::util::temporary_files(path.parent().unwrap()).is_empty());
         let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod music_source_tests {
+    use super::*;
+    #[test]
+    fn folder_order_survives_round_trip_and_nested_sources_are_scanned_once() {
+        let mut settings = Settings {
+            local_files_folder: Some("music/sub".into()),
+            ..Settings::default()
+        };
+        settings.more_music_folders = vec![
+            "extra".into(),
+            "music".into(),
+            "music/sub".into(),
+            "extra".into(),
+        ];
+        let back: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(
+            back.music_folders(),
+            [
+                std::path::PathBuf::from("extra"),
+                std::path::PathBuf::from("music")
+            ]
+        );
     }
 }

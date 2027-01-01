@@ -11,7 +11,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use crate::api::models::Playlist;
+use crate::api::models::{PlayableItem, Playlist, Track};
 use crate::app::App;
 use crate::i18n::{Locale, gettext};
 use crate::model::{Action, Dialog, Page};
@@ -51,6 +51,7 @@ fn take_demo_query() -> Option<String> {
 struct State {
     query: String,
     filtered: Option<Filtered>,
+    songs: Option<Filtered>,
     selected: usize,
     /// The rows should scroll to the highlighted one this frame.
     scroll: bool,
@@ -66,6 +67,7 @@ struct State {
 /// every frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
+    Song,
     GoTo,
     Playlist,
     RecentSearch,
@@ -76,6 +78,7 @@ enum Kind {
 enum Row<'a> {
     GoTo(String, Page),
     Command(String, Icon, Box<Action>),
+    Song(String, &'a Track),
     Playlist(&'a Playlist),
     RecentSearch(&'a str),
     SearchFor { shown: String, query: String },
@@ -92,6 +95,7 @@ impl Row<'_> {
             Self::GoTo(_, Page::Artists) => Icon::Users,
             Self::GoTo(_, Page::Podcasts) => Icon::Mic,
             Self::Command(_, icon, _) => *icon,
+            Self::Song(..) => Icon::PlayFilled,
             Self::Playlist(_) => Icon::ListMusic,
             Self::RecentSearch(_) => Icon::Clock,
             Self::GoTo(..) | Self::SearchFor { .. } => Icon::Search,
@@ -101,6 +105,7 @@ impl Row<'_> {
     fn kind(&self) -> Kind {
         match self {
             Self::GoTo(..) | Self::Command(..) => Kind::GoTo,
+            Self::Song(..) => Kind::Song,
             Self::Playlist(_) => Kind::Playlist,
             Self::RecentSearch(_) => Kind::RecentSearch,
             Self::SearchFor { .. } => Kind::SearchFor,
@@ -109,7 +114,7 @@ impl Row<'_> {
 
     fn shown(&self) -> &str {
         match self {
-            Self::GoTo(label, _) | Self::Command(label, ..) => label,
+            Self::GoTo(label, _) | Self::Command(label, ..) | Self::Song(label, _) => label,
             Self::Playlist(playlist) => &playlist.name,
             Self::RecentSearch(query) => query,
             Self::SearchFor { shown, .. } => shown,
@@ -119,6 +124,10 @@ impl Row<'_> {
     fn action(&self) -> Action {
         match self {
             Self::GoTo(_, page) => Action::Open(page.clone()),
+            Self::Song(_, track) => Action::PlayUris {
+                uris: vec![track.uri.clone()],
+                index: 0,
+            },
             Self::Command(_, _, action) => *action.clone(),
             Self::Playlist(playlist) => Action::Open(Page::Playlist(playlist.id.clone())),
             Self::RecentSearch(query) => Action::Search((*query).to_owned()),
@@ -195,10 +204,43 @@ impl Results<'_> {
         self.0.iter().map(Group::len).sum()
     }
 
-    fn action(&self, mut index: usize) -> Option<Action> {
+    #[cfg(test)]
+    fn action(&self, index: usize) -> Option<Action> {
+        self.pick(index, egui::Modifiers::NONE, false)
+    }
+    fn pick(&self, mut index: usize, mods: egui::Modifiers, local: bool) -> Option<Action> {
         for group in &self.0 {
             if index < group.len() {
-                return Some(group.row(index).action());
+                let row = group.row(index);
+                if let Row::Song(_, track) = row.as_ref() {
+                    if mods.command && mods.shift {
+                        return Some(Action::ShowDialog(Dialog::PickPlaylist {
+                            item: Arc::new(PlayableItem::Track((*track).clone())),
+                            query: String::new(),
+                            focus: true,
+                        }));
+                    }
+                    if mods.shift {
+                        return Some(Action::EditSet(crate::set::Edit::Add(vec![
+                            (*track).clone(),
+                        ])));
+                    }
+                    if mods.alt && local {
+                        return Some(Action::PlayNext {
+                            items: vec![PlayableItem::Track((*track).clone())],
+                        });
+                    }
+                    if mods.alt {
+                        return None;
+                    }
+                    if mods.command {
+                        return Some(Action::AddToQueue {
+                            uri: track.uri.clone(),
+                            label: track.name.clone(),
+                        });
+                    }
+                }
+                return Some(row.action());
             }
             index -= group.len();
         }
@@ -227,7 +269,16 @@ impl Results<'_> {
     }
 }
 
+#[cfg(test)]
 fn results<'a>(app: &'a App, query: &str, cached: &mut Option<Filtered>) -> Results<'a> {
+    local_results(app, query, cached, &mut None)
+}
+fn local_results<'a>(
+    app: &'a App,
+    query: &str,
+    cached: &mut Option<Filtered>,
+    songs: &mut Option<Filtered>,
+) -> Results<'a> {
     let needle = query.trim().to_lowercase();
     let mut buffer = String::new();
     let mut matches = |label: &str| {
@@ -315,6 +366,59 @@ fn results<'a>(app: &'a App, query: &str, cached: &mut Option<Filtered>) -> Resu
     if !shown.is_empty() {
         groups.push(Group::Rows(shown));
     }
+    if needle.chars().nth(1).is_some() {
+        let liked = &app.library.liked;
+        let key = egui::util::hash((
+            &needle,
+            liked.revision,
+            liked.items.len(),
+            app.settings.allow_explicit,
+        ));
+        let hits = songs.take().filter(|v| v.key == key).unwrap_or_else(|| {
+            let indices = liked
+                .items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| {
+                    let track = &s.track;
+                    (crate::mix::available(track, app.settings.allow_explicit, &[])
+                        && (matches(&track.name) || track.artists.iter().any(|a| matches(&a.name))))
+                    .then_some(i)
+                })
+                .take(8)
+                .collect();
+            Filtered { key, indices }
+        });
+        let mut tracks: Vec<&Track> = hits
+            .indices
+            .iter()
+            .filter_map(|&i| liked.items.get(i).map(|s| &s.track))
+            .collect();
+        *songs = Some(hits);
+        for track in [&app.home.top_tracks, &app.home.recommendations]
+            .into_iter()
+            .filter_map(|v| v.get())
+            .flatten()
+        {
+            if tracks.len() >= 8 {
+                break;
+            }
+            if crate::mix::available(track, app.settings.allow_explicit, &[])
+                && (matches(&track.name) || track.artists.iter().any(|a| matches(&a.name)))
+                && !tracks.iter().any(|t| t.uri == track.uri)
+            {
+                tracks.push(track);
+            }
+        }
+        if !tracks.is_empty() {
+            groups.push(Group::Rows(
+                tracks
+                    .into_iter()
+                    .map(|t| Row::Song(format!("{}  ·  {}", t.name, t.artist_names()), t))
+                    .collect(),
+            ));
+        }
+    }
     if let Some(list) = app.library.playlists.get().filter(|list| !list.is_empty()) {
         if needle.is_empty() {
             groups.push(Group::Playlists(list, None));
@@ -361,6 +465,11 @@ fn results<'a>(app: &'a App, query: &str, cached: &mut Option<Filtered>) -> Resu
 /// The heading a group is listed under, in the interface's language.
 fn heading(locale: Locale, kind: Kind) -> Option<Cow<'static, str>> {
     match kind {
+        Kind::Song => Some(Cow::Borrowed(if locale == Locale::German {
+            "Songs   ·   ⇧ Set   ·   Strg Warteschlange"
+        } else {
+            "Songs   ·   Shift Set   ·   Ctrl Queue"
+        })),
         Kind::GoTo => Some(gettext(locale, "Go to")),
         Kind::Playlist => Some(gettext(locale, "Your playlists")),
         Kind::RecentSearch => Some(gettext(locale, "Recent searches")),
@@ -407,7 +516,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     // The rows for the text the palette already holds. They are built again
     // below only when the field takes new text this frame, so a frame that
     // types nothing filters the library once.
-    let mut rows = results(app, &state.query, &mut state.filtered);
+    let mut rows = local_results(app, &state.query, &mut state.filtered, &mut state.songs);
+    let mods = ctx.input(|i| i.modifiers);
+    let local = app.queue_locally_reorderable();
     let shown_before = rows.len();
     if state.selected >= shown_before {
         state.selected = 0;
@@ -445,7 +556,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             // move onto a row of the longer list from before this frame cannot
             // leave an index behind that means a different row now.
             if field.changed() {
-                rows = results(app, &state.query, &mut state.filtered);
+                rows = local_results(app, &state.query, &mut state.filtered, &mut state.songs);
             }
             if field.changed() || state.selected >= rows.len() {
                 // A new query starts again at the first row that matches it.
@@ -519,6 +630,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                                         ) {
                                             hovered = Some(index);
                                         }
+                                        if matches!(group.row(i).as_ref(), Row::Song(..)) {
+                                            painted
+                                                .clone()
+                                                .on_hover_text(song_shortcuts(locale, local));
+                                        }
                                         if painted.clicked() {
                                             clicked = Some(index);
                                         }
@@ -536,7 +652,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             if let Some(index) = hovered {
                 state.selected = index;
             }
-            clicked.and_then(|index| rows.action(index))
+            clicked.and_then(|index| rows.pick(index, mods, local))
         });
     // Esc, and a click on the dimmed page, close the palette the same way the
     // other dialogs close: through the modal's own answer.
@@ -546,9 +662,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     // text and a pointer that moved. It is not clamped into the list, so an
     // index that belonged to a list from before this frame cannot resolve to a
     // different row now.
-    let chosen = response
-        .inner
-        .or_else(|| entered.then(|| rows.action(state.selected)).flatten());
+    let chosen = response.inner.or_else(|| {
+        entered
+            .then(|| rows.pick(state.selected, mods, local))
+            .flatten()
+    });
     app.dialog_rect = Some(response.response.rect);
     if let Some(action) = chosen {
         run(app, action);
@@ -565,6 +683,23 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     ctx.data_mut(|data| data.insert_temp(state_id(), state));
 }
 
+fn song_shortcuts(locale: Locale, local: bool) -> &'static str {
+    match (locale == Locale::German, local) {
+        (true, true) => {
+            "Enter · Abspielen\nAlt+Enter · Als Nächstes\nShift+Enter · Set\nStrg+Enter · Warteschlange\nStrg+Shift+Enter · Zur Playlist"
+        }
+        (true, false) => {
+            "Enter · Abspielen\nShift+Enter · Set\nStrg+Enter · Warteschlange\nStrg+Shift+Enter · Zur Playlist"
+        }
+        (false, true) => {
+            "Enter · Play\nAlt+Enter · Play next\nShift+Enter · Set\nCtrl+Enter · Queue\nCtrl+Shift+Enter · Add to playlist"
+        }
+        (false, false) => {
+            "Enter · Play\nShift+Enter · Set\nCtrl+Enter · Queue\nCtrl+Shift+Enter · Add to playlist"
+        }
+    }
+}
+
 /// Reads Up, Down and Enter while the palette is open, returning the action of
 /// the row Enter ran.
 fn keys(ctx: &egui::Context, state: &mut State, shown: usize) -> bool {
@@ -575,7 +710,8 @@ fn keys(ctx: &egui::Context, state: &mut State, shown: usize) -> bool {
         } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
             step = -1;
         }
-        run_row = input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+        let mods = input.modifiers;
+        run_row = input.consume_key(mods, egui::Key::Enter);
     });
     if step != 0 && shown > 0 {
         let selected = moved(state.selected, shown, step);
@@ -808,6 +944,58 @@ mod tests {
         );
         crate::demo::populate(&mut app);
         app
+    }
+
+    #[test]
+    fn last_of_ten_thousand_likes_supports_keyboard_actions_and_revision_changes() {
+        let mut app = app("liked-actions");
+        app.library.liked.items = (0..10000)
+            .map(|i| crate::api::models::SavedTrack {
+                track: Track {
+                    name: format!("needle{i}"),
+                    uri: format!("spotify:track:{i}"),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .collect();
+        let mut cache = None;
+        let mut songs = None;
+        let start = std::time::Instant::now();
+        let hits = local_results(&app, "needle9999", &mut cache, &mut songs);
+        eprintln!("10k first lookup {:?}", start.elapsed());
+        assert!(
+            matches!(hits.pick(0,egui::Modifiers::NONE,true),Some(Action::PlayUris{uris,..}) if uris==["spotify:track:9999"])
+        );
+        assert!(matches!(
+            hits.pick(0, egui::Modifiers::SHIFT, true),
+            Some(Action::EditSet(_))
+        ));
+        assert!(matches!(
+            hits.pick(0, egui::Modifiers::ALT, true),
+            Some(Action::PlayNext { .. })
+        ));
+        assert!(matches!(
+            hits.pick(0, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, true),
+            Some(Action::ShowDialog(Dialog::PickPlaylist { item, .. })) if item.uri() == "spotify:track:9999"
+        ));
+        assert!(matches!(
+            hits.pick(0, egui::Modifiers::COMMAND, false),
+            Some(Action::AddToQueue { .. })
+        ));
+        assert!(matches!(
+            local_results(&app, "needle9999", &mut cache, &mut songs).pick(
+                0,
+                egui::Modifiers::NONE,
+                true
+            ),
+            Some(Action::PlayUris { .. })
+        ));
+        app.library.liked.items[9999].track.name = "renamed".into();
+        app.library.liked.revision += 1;
+        assert!(
+            matches!(local_results(&app,"needle9999",&mut cache,&mut songs).pick(0,egui::Modifiers::NONE,true),Some(Action::Search(q)) if q=="needle9999")
+        );
     }
 
     fn matching<'a>(app: &'a App, query: &str) -> Vec<Row<'a>> {

@@ -192,6 +192,7 @@ pub fn request(app: &App) -> Request {
     }
     let top_artists = home.top_artists.get().map_or(&[][..], Vec::as_slice);
     let mut profile = app.dj_profile.clone();
+    profile.check_day();
     profile.skipped.extend(profile.banned.keys().cloned());
     let today = jiff::ZonedDateTime::now();
     let hour = today.hour() as u8;
@@ -363,6 +364,7 @@ pub fn request(app: &App) -> Request {
             .into_iter()
             .filter(|t| {
                 if just_heard.contains(t.uri.as_str())
+                    || profile.excludes(t)
                     || !available(t, app.settings.allow_explicit, &profile.skipped)
                     || !seen.insert(t.uri.as_str())
                 {
@@ -556,6 +558,7 @@ impl Request {
 
     fn playable(&self, track: &Track) -> bool {
         available(track, self.explicit, &self.profile.skipped)
+            && !self.profile.excludes(track)
             && (self.session_titles.is_empty() || !self.session_titles.contains(&Mix::title(track)))
             && (self.direction != Direction::Switch || !self.related(track))
     }

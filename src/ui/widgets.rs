@@ -965,6 +965,33 @@ pub fn picked_menu(
                 .collect(),
         });
     }
+    if songs
+        .iter()
+        .any(|s| matches!(s,PlayableItem::Track(t) if !t.is_local))
+        && menu_item(
+            ui,
+            &palette,
+            Some(Icon::AudioLines),
+            if locale == crate::i18n::Locale::German {
+                "Zum Set hinzufügen"
+            } else {
+                "Add to set"
+            },
+        )
+    {
+        let tracks = songs
+            .iter()
+            .filter_map(|s| {
+                if let PlayableItem::Track(t) = s {
+                    Some(t.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        app.actions
+            .push(Action::EditSet(crate::set::Edit::Add(tracks)));
+    }
     // Set one explicit saved state for the full selection.
     let all_saved = uris.iter().all(|uri| app.is_saved(uri).unwrap_or(false));
     let (icon, text) = if all_saved {
@@ -1280,10 +1307,16 @@ pub(crate) fn playlist_picker(
     // The popup lays out within last frame's size, so a list a filter has
     // shrunk would stay that short once the filter is cleared. Asking for
     // the full height lets it grow back; it still shrinks to fit its rows.
-    let list_height = 320.0;
+    let list_height = if matches!(app.dialog, Some(Dialog::PickPlaylist { .. })) {
+        let step = 36.0 + ui.spacing().item_spacing.y;
+        let space = (ui.ctx().content_rect().height() - 230.0).clamp(step, 320.0);
+        (space / step).floor() * step - ui.spacing().item_spacing.y
+    } else {
+        320.0
+    };
     let art = app.backend.art().clone();
-    // Every row's cover, read in one pass over the library.
-    let covers: std::collections::HashMap<String, String> = app
+    // Borrow the IDs and URLs. The picker only needs them during this frame.
+    let covers: std::collections::HashMap<&str, &str> = app
         .library
         .playlists
         .get()
@@ -1291,7 +1324,7 @@ pub(crate) fn playlist_picker(
         .flatten()
         .filter_map(|playlist| {
             let image = pick_image(&playlist.images, 64)?;
-            Some((playlist.id.clone(), image.to_string()))
+            Some((playlist.id.as_str(), image))
         })
         .collect();
     crate::autoscroll::show(
@@ -1305,7 +1338,7 @@ pub(crate) fn playlist_picker(
             for (index, (id, name)) in matches.into_iter().enumerate() {
                 ui.push_id(id, |ui| {
                     let chosen = highlighted == Some(index);
-                    let image = covers.get(id).map(String::as_str);
+                    let image = covers.get(id.as_str()).copied();
                     let (row, clicked) = picker_row(
                         ui,
                         &palette,
@@ -1506,6 +1539,22 @@ fn item_menu_at(
             uri: uri.clone(),
             label: label.clone(),
         });
+    }
+    if let PlayableItem::Track(t) = item
+        && !t.is_local
+        && menu_item(
+            ui,
+            &palette,
+            Some(Icon::AudioLines),
+            if locale == crate::i18n::Locale::German {
+                "Zum Set hinzufügen"
+            } else {
+                "Add to set"
+            },
+        )
+    {
+        app.actions
+            .push(Action::EditSet(crate::set::Edit::Add(vec![t.clone()])));
     }
     // Only a song the user queued, and only on this computer's queue: the
     // context's rows play themselves, and no other queue can be rewritten.

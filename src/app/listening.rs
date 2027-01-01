@@ -128,7 +128,7 @@ impl App {
             || !self.dj_playing_here()
             || !d.next.iter().all(|t| {
                 t.uri != d.current
-                    && !self.dj_profile.banned.contains_key(&t.uri)
+                    && !self.dj_profile.excludes(t)
                     && crate::mix::available(
                         t,
                         self.settings.allow_explicit,
@@ -196,7 +196,7 @@ impl App {
         };
         let allowed = |app: &App, t: &Track| {
             t.uri != n.uri
-                && !app.dj_profile.banned.contains_key(&t.uri)
+                && !app.dj_profile.excludes(t)
                 && crate::mix::available(t, app.settings.allow_explicit, &app.dj_profile.skipped)
                 && app.can_queue(&t.uri)
         };

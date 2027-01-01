@@ -351,6 +351,8 @@ pub enum QueueTab {
     #[default]
     Queue,
     Recents,
+    Set,
+    Info,
 }
 
 impl QueueTab {
@@ -358,6 +360,8 @@ impl QueueTab {
         match self {
             Self::Queue => "queue",
             Self::Recents => "recents",
+            Self::Set => "set",
+            Self::Info => "info",
         }
     }
 
@@ -365,6 +369,8 @@ impl QueueTab {
         match text {
             "queue" => Some(Self::Queue),
             "recents" => Some(Self::Recents),
+            "set" => Some(Self::Set),
+            "info" => Some(Self::Info),
             // Backward compatibility with the old tab name.
             "recently_played" => Some(Self::Recents),
             _ => None,
@@ -1395,6 +1401,11 @@ pub struct DragEntry {
 
 #[derive(Clone, Debug)]
 pub enum Dialog {
+    PickPlaylist {
+        item: std::sync::Arc<PlayableItem>,
+        query: String,
+        focus: bool,
+    },
     /// A page's header cover, enlarged. Clicking anywhere or Esc closes it.
     CoverArt {
         /// The largest artwork Spotify has.
@@ -1653,6 +1664,7 @@ pub enum Action {
     ClearQueue,
     /// Save the current and upcoming queue as a playlist.
     SaveQueueAsPlaylist,
+    EditSet(crate::set::Edit),
     /// Save a radio page's songs to a new playlist, by the seed's URI.
     SaveRadio(String),
     /// Find out which playlists hold a song, for the heart's checklist.
@@ -1795,6 +1807,7 @@ pub enum Action {
     ChooseLocalFilesFolder,
     /// Stop playing local files.
     ForgetLocalFilesFolder,
+    RemoveMusicFolder(std::path::PathBuf),
     OpenLocalFilesFolder,
     /// Switch the equalizer's effect on the sound on or off.
     ToggleEq,

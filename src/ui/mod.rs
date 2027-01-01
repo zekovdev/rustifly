@@ -93,6 +93,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if app.lyrics_fullscreen.is_some() {
         lyrics::fullscreen(app, ui);
     } else {
+        if app.show_queue_panel && app.show_lyrics_panel && !dual_panels(app, ctx) {
+            app.show_lyrics_panel = false;
+        }
         sidebar::show(app, ui);
         if app.show_queue_panel {
             queue::side_panel(app, ui);
@@ -1331,6 +1334,16 @@ mod window_chrome_tests {
         assert_eq!(inline.topbar_width, BUTTONS.right);
         assert_eq!(inline.topbar_top, 0.0);
     }
+}
+
+pub(crate) fn dual_panels(app: &App, ctx: &Context) -> bool {
+    let left = if app.settings.sidebar_visible {
+        SIDEBAR_MIN_WIDTH
+    } else {
+        0.0
+    };
+    ctx.viewport_rect().width()
+        >= 96.0 + left + 2.0 * theme::SIDE_PANEL_MIN_WIDTH + topbar::least_width(ctx)
 }
 
 #[cfg(test)]

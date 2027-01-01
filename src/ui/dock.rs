@@ -42,6 +42,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let mut open = None;
             ui.with_layout(Layout::top_down(Align::Center), |ui| {
                 places(app, ui, &palette, &mut open);
+                if !app.settings.sidebar_visible {
+                    covers(app, ui, &palette);
+                }
             });
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -374,5 +377,114 @@ fn capitalize(text: &str) -> String {
     match chars.next() {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
         None => String::new(),
+    }
+}
+
+/// The collapsed library uses the free strip above the permanent tools.
+fn covers(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
+    let height = ui.available_height() - 4. * (BUTTON + SPACING) - 18.;
+    if height < BUTTON {
+        return;
+    }
+    let height = ((height + SPACING) / (BUTTON + SPACING)).floor() * (BUTTON + SPACING) - SPACING;
+    let lists = app
+        .library
+        .playlists
+        .get()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let px = app.art_px(40.);
+    let current = app.page().clone();
+    let mut go = None;
+    egui::ScrollArea::vertical()
+        .id_salt("dock-covers")
+        .max_height(height)
+        .auto_shrink([false, true])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show_rows(ui, BUTTON, lists.len() + 2, |ui, range| {
+            for index in range {
+                let (rect, hit) = ui.allocate_exact_size(Vec2::splat(BUTTON), Sense::click());
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
+                let (title, image, icon) = match index {
+                    0 => ("Rustifly DJ", None, Icon::Sparkles),
+                    1 => ("Liked Songs", None, Icon::Heart),
+                    i => {
+                        let list = &lists[i - 2];
+                        (
+                            list.name.as_str(),
+                            pick_image(&list.images, px),
+                            Icon::ListMusic,
+                        )
+                    }
+                };
+                let here = match (&current, index) {
+                    (Page::LikedSongs, 1) => true,
+                    (Page::Playlist(id), i) if i >= 2 => *id == lists[i - 2].id,
+                    _ => false,
+                };
+                let fade = ui
+                    .ctx()
+                    .animate_bool(hit.id, hit.hovered() || hit.has_focus());
+                let area = rect.shrink(3. - fade * 2.);
+                if index <= 1 {
+                    ui.painter().rect_filled(
+                        area,
+                        9.,
+                        if index == 0 {
+                            p.accent.gamma_multiply(0.23)
+                        } else {
+                            p.text.gamma_multiply(0.1)
+                        },
+                    );
+                    theme::paint_icon(
+                        ui,
+                        icon,
+                        area,
+                        18. + fade * 2.,
+                        if index == 0 { p.accent } else { p.text },
+                    );
+                } else {
+                    super::widgets::paint_cover(
+                        ui,
+                        p,
+                        image,
+                        area,
+                        9.,
+                        icon,
+                        Some(app.backend.art()),
+                    );
+                }
+                theme::focus_ring(ui, &hit);
+                if here {
+                    ui.painter().rect_stroke(
+                        rect,
+                        10.,
+                        egui::Stroke::new(1.5, p.accent),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if hit.clicked() {
+                    go = Some(match index {
+                        0 => Action::PlayDj,
+                        1 => Action::Open(Page::LikedSongs),
+                        i => Action::Open(Page::Playlist(lists[i - 2].id.clone())),
+                    });
+                }
+                let name = if index == 1 {
+                    gettext(app.locale, "Liked Songs")
+                } else {
+                    std::borrow::Cow::Borrowed(title)
+                };
+                hit.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, name.as_ref())
+                });
+                hit.on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(name.as_ref());
+            }
+        });
+    if let Some(action) = go {
+        app.actions.push(action);
     }
 }

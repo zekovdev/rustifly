@@ -16,6 +16,116 @@ use super::collection::{
 };
 use super::widgets::{self, TrackRow};
 
+fn artist_library(app: &mut App, ui: &mut egui::Ui, artist: &Artist, liked: bool) {
+    let de = app.locale == Locale::German;
+    let id = artist.id.as_str();
+    let t = |a: &'static str, b: &'static str| if de { a } else { b };
+    let p = app.palette;
+    let mut go = None;
+    ui.push_id(("artist-library", id), |ui| {
+        ui.collapsing(
+            format!("{} {}", t("Meine Musik von", "My music by"), artist.name),
+            |ui| {
+                if liked
+                    && theme::link(
+                        ui,
+                        gettext(app.locale, "Liked Songs"),
+                        theme::semibold(14.),
+                        p.accent,
+                    )
+                    .clicked()
+                {
+                    go = Some(Page::ArtistLikedSongs(id.to_owned()));
+                }
+                let key = ui.scope_id().with("album-order");
+                let mut mode = ui.data(|d| d.get_temp::<u8>(key)).unwrap_or_default();
+                if let Some(choice) = widgets::chips(
+                    ui,
+                    &p,
+                    &[
+                        (0, t("Chronologisch", "By date")),
+                        (1, t("Alben", "Albums")),
+                        (2, t("Alle Ausgaben", "All editions")),
+                    ],
+                    mode,
+                ) {
+                    mode = choice;
+                    ui.data_mut(|d| d.insert_temp(key, mode));
+                }
+                let mut albums: Vec<_> = app
+                    .library
+                    .albums
+                    .items
+                    .iter()
+                    .map(|a| &a.album)
+                    .filter(|a| {
+                        a.artists.iter().any(|r| r.id.as_deref() == Some(id))
+                            && (mode != 1 || a.album_type.as_deref() == Some("album"))
+                    })
+                    .collect();
+                if mode != 2 {
+                    albums.sort_by_key(|a| std::cmp::Reverse(a.release_date.as_deref()));
+                }
+                if albums.is_empty() {
+                    ui.label(t(
+                        "Keine passenden gespeicherten Alben",
+                        "No matching saved albums",
+                    ));
+                }
+                for a in albums {
+                    ui.push_id(&a.id, |ui| {
+                        let name =
+                            format!("{} · {}", a.release_date.as_deref().unwrap_or("–"), a.name);
+                        if theme::link(ui, name, theme::semibold(14.), p.text).clicked() {
+                            go = Some(Page::Album(a.id.clone()));
+                        }
+                    });
+                }
+                theme::text(
+                    ui,
+                    t("Geladene eigene Playlists", "Loaded playlists you can edit"),
+                    theme::semibold(13.),
+                    p.secondary,
+                );
+                let mut found = false;
+                let has_artist = |item: &crate::api::models::PlaylistItem| match item.playable() {
+                    Some(PlayableItem::Track(track)) => {
+                        track.artists.iter().any(|a| a.id.as_deref() == Some(id))
+                    }
+                    _ => false,
+                };
+                for list in app
+                    .library
+                    .playlists
+                    .get()
+                    .into_iter()
+                    .flatten()
+                    .filter(|l| app.can_edit_playlist(l))
+                {
+                    if app
+                        .playlist_pages
+                        .get(&list.id)
+                        .is_some_and(|page| page.items.items.iter().any(has_artist))
+                    {
+                        found = true;
+                        ui.push_id(&list.id, |ui| {
+                            if theme::link(ui, &list.name, theme::semibold(14.), p.text).clicked() {
+                                go = Some(Page::Playlist(list.id.clone()));
+                            }
+                        });
+                    }
+                }
+                if !found {
+                    ui.label(t("Keine Treffer", "No matches"));
+                }
+            },
+        );
+    });
+    if let Some(page) = go {
+        app.actions.push(Action::Open(page));
+    }
+}
+
 /// Draws the artist page and keeps discography loading placeholders in place.
 pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
     if !app.artist_pages.contains_key(id) {
@@ -68,6 +178,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                 });
                 ui.add_space(20.0);
             }
+            artist_library(app, ui, artist, show_liked);
             // One overview supplies play counts, This Is and the upcoming release.
             app.actions
                 .push(Action::RequestPlayCounts(artist.uri.clone()));
