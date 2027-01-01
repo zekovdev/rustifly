@@ -1249,6 +1249,14 @@ pub fn name_in_mixers() {
     });
 }
 
+/// Open a local A/B session with the same device resolution and buffer
+/// policy as the music player. Device enumeration belongs on the worker.
+pub(crate) fn listening_options(saved: Option<&str>, buffer_ms: u32, rate: u32) -> OutputOptions {
+    let mut options = output_options(Saved::now(saved).device(), buffer_ms);
+    options.sample_rate = Some(rate);
+    options
+}
+
 /// What the output asks of the device: Spotify's stereo 44.1 kHz first, so
 /// nothing is converted, then whatever the device takes. A device that has
 /// gone falls back to the default. The fixed buffer addresses Windows

@@ -1102,7 +1102,15 @@ fn big_cover(app: &mut App, ui: &mut egui::Ui, column: Rect, align: Align) {
         return;
     };
     let side = column.width();
-    let cover = Rect::from_min_size(column.min, vec2(side, side));
+    let incoming = 1.
+        - crate::motion::entrance(
+            ui.ctx(),
+            egui::Id::unique(("lyrics-cover-in", &now.uri)),
+            0.46,
+        );
+    let cover = Rect::from_min_size(column.min, vec2(side, side))
+        .shrink(side * 0.005 * incoming)
+        .translate(vec2(0., 7. * incoming));
     let radius = (side * 0.055).clamp(12.0, 24.0);
     ui.painter().add(
         egui::epaint::Shadow {

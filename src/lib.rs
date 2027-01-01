@@ -24,6 +24,7 @@ pub mod liked;
 pub mod limiter;
 pub mod link;
 pub mod liquid;
+pub(crate) mod listening;
 pub mod local_tags;
 pub mod look;
 pub mod lyrics;

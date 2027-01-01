@@ -529,6 +529,29 @@ fn spotlight(app: &App, ui: &egui::Ui, rect: Rect) -> Option<Tile> {
 
 fn quick_access(app: &mut App, ui: &mut egui::Ui) -> Vec<Page> {
     let available = ui.available_width();
+    use crate::studio::HomeView;
+    match app.studio.home_view {
+        HomeView::Focus => {
+            let height = (ui.ctx().content_rect().width() * 0.25).clamp(250., 390.);
+            let size = vec2(available, height);
+            let bounds = Rect::from_min_size(ui.cursor().min, size);
+            if let Some(feature) =
+                spotlight(app, ui, bounds).or_else(|| tiles_with_art(app, available, 1).pop())
+            {
+                tile(app, ui, &feature, size, true);
+                return vec![feature.page];
+            }
+            return Vec::new();
+        }
+        HomeView::Compact => {
+            let tiles = tiles_with_art(app, 60., 6);
+            let cols = quick_access_columns(available).min(3);
+            let width = (available - TILE_GAP * (cols as f32 - 1.)) / cols as f32;
+            tile_rows(app, ui, &tiles, cols, vec2(width, 60.));
+            return tiles.into_iter().map(|t| t.page).collect();
+        }
+        HomeView::Quick => {}
+    }
     let mut tiles = if available < FEATURE_MIN {
         tiles_with_art(app, TILE_HEIGHT, 6)
     } else {

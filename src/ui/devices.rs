@@ -385,7 +385,16 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
         .order(egui::Order::Foreground)
         .fixed_pos(position)
         .pivot(egui::Align2::LEFT_BOTTOM)
+        .fade_in(false)
         .show(ctx, |ui| {
+            let open = crate::motion::entrance(ctx, ui.scope_id().with("open"), 0.19);
+            ui.multiply_opacity(0.2 + 0.8 * open);
+            let scale = 0.978 + 0.022 * open;
+            let anchor = ui.max_rect().center_top().to_vec2();
+            ctx.set_transform_layer(ui.layer_id(), egui::emath::TSTransform {
+                scaling: scale,
+                translation: anchor * (1. - scale) - vec2(0., 5. * (1. - open)),
+            });
             super::widgets::menu_frame(&palette).show(ui, |ui| {
                 ui.set_width(width);
                 ui.horizontal(|ui| {
@@ -609,7 +618,9 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                 }
             });
         });
-    let popup_rect = area.response.rect;
+    let popup_rect = ctx
+        .layer_transform_to_global(area.response.layer_id)
+        .map_or(area.response.rect, |t| t * area.response.rect);
     let clicked_outside = ctx.input(|input| {
         input.pointer.any_pressed()
             && input

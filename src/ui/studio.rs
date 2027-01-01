@@ -890,11 +890,31 @@ fn rules(app: &mut App, ui: &mut Ui) -> bool {
     ui.ctx().data_mut(|d| d.insert_temp(id, hits));
     dirty
 }
+pub(super) fn home_view(app: &mut App, ui: &mut Ui) -> bool {
+    use crate::studio::HomeView;
+    let t = label(app.locale == Locale::German);
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        for (view, name) in [
+            (HomeView::Quick, t("Schnellzugriff", "Quick access")),
+            (HomeView::Focus, t("Fokus", "Focus")),
+            (HomeView::Compact, t("Kompakt", "Compact")),
+        ] {
+            if theme::tab_button(ui, None, name, app.studio.home_view == view).clicked() {
+                app.studio.home_view = view;
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
 fn layout(app: &mut App, ui: &mut Ui) -> bool {
     let t = label(app.locale == Locale::German);
     let mut dirty = false;
     let p = app.palette;
     theme::text(ui, t("Startseite", "Home"), theme::bold(18.), p.text);
+    dirty |= home_view(app, ui);
     ui.horizontal_wrapped(|ui| {
         let mut slot = selection(ui, "home-layout").min(2);
         for i in 0..3 {

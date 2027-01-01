@@ -1423,6 +1423,16 @@ fn sections(app: &mut App, ui: &mut egui::Ui, filter: &str, area: Option<Area>) 
                 widgets::setting_note(ui, &palette, &look.title, &look.description);
                 ui.add_space(10.0);
                 super::looks::show(app, ui);
+                ui.add_space(16.);
+                theme::text(
+                    ui,
+                    gettext(locale, "Home").as_ref(),
+                    theme::bold(16.),
+                    palette.text,
+                );
+                if super::studio::home_view(app, ui) {
+                    app.note_session_change();
+                }
                 ui.add_space(26.0);
             }
             // Wide enough for the theme's two buttons side by side.
@@ -1838,6 +1848,18 @@ fn sections(app: &mut App, ui: &mut egui::Ui, filter: &str, area: Option<Area>) 
                 );
             }
             if equalizer_rows[1].matches(&needle, &equalizer) {
+                if theme::soft_button(
+                    ui,
+                    &palette,
+                    Some(Icon::AudioLines),
+                    super::listening::title(app.locale),
+                    false,
+                )
+                .clicked()
+                {
+                    app.actions
+                        .push(Action::Open(crate::model::Page::SoundStudio));
+                }
                 super::equalizer::show(app, ui);
             }
         });

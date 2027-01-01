@@ -16,6 +16,7 @@ pub struct Studio {
     pub timeline: std::collections::VecDeque<(String, String, bool)>,
     pub mixes: Vec<Set>,
     pub rules: Vec<Rule>,
+    pub home_view: HomeView,
     pub shelves: Vec<u8>,
     pub hidden: Vec<u8>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -255,9 +256,19 @@ pub(crate) fn version_rows<'a>(rows: impl Iterator<Item = (usize, &'a Track)>) -
     found
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HomeView {
+    #[default]
+    Quick,
+    Focus,
+    Compact,
+}
+
 pub const DEFAULT_SHELVES: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HomeLayout {
+    #[serde(default)]
+    view: HomeView,
     order: Vec<u8>,
     hidden: Vec<u8>,
 }
@@ -267,6 +278,7 @@ impl Studio {
         self.layouts.insert(
             slot,
             HomeLayout {
+                view: self.home_view,
                 order: self.order().to_vec(),
                 hidden: self.hidden.clone(),
             },
@@ -277,6 +289,7 @@ impl Studio {
         let Some(layout) = self.layouts.get(&slot) else {
             return false;
         };
+        self.home_view = layout.view;
         self.shelves.clone_from(&layout.order);
         self.hidden.clone_from(&layout.hidden);
         true

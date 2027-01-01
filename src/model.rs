@@ -275,6 +275,7 @@ pub enum Page {
     Radio(String),
     Queue,
     Settings,
+    SoundStudio,
 }
 
 impl Page {
@@ -297,6 +298,7 @@ impl Page {
             Page::Radio(seed) => format!("radio:{seed}"),
             Page::Queue => "queue".into(),
             Page::Settings => "settings".into(),
+            Page::SoundStudio => "sound".into(),
         }
     }
 
@@ -313,6 +315,7 @@ impl Page {
             "episodes" => Page::Episodes,
             "queue" => Page::Queue,
             "settings" => Page::Settings,
+            "sound" => Page::SoundStudio,
             other => {
                 let (kind, id) = other.split_once(':')?;
                 match kind {
@@ -1812,6 +1815,8 @@ pub enum Action {
     /// Switch the equalizer's effect on the sound on or off.
     ToggleEq,
     SetEqBand(usize, f32),
+    StudioBands([f32; 10]),
+    Listen,
     SetEqPreamp(f32),
     SetAudioEngine(Box<crate::eq::engine::Engine>),
     SetCorrection(String, Option<Box<crate::eq::engine::Correction>>),

@@ -200,7 +200,12 @@ impl ButtonStyle for PlayIconStyle {
                 let part = ((now - since) / 0.46) as f32;
                 if part < 1.0 {
                     ctx.request_repaint();
-                    size *= 1.0 + (part * 12.0).sin() * 0.43 * (1.0 - part).powi(3);
+                    let t = (part * (0.46 / 0.35)).min(1.0);
+                    size *= if t < 0.5 {
+                        0.68 + 0.58 * (t * std::f32::consts::PI).sin()
+                    } else {
+                        1.0 + 0.26 * (t * std::f32::consts::PI).sin()
+                    };
                     for j in 0..7 {
                         let (s, c) = (j as f32 * std::f32::consts::TAU / 7.0 - 0.3).sin_cos();
                         let distance = self.size * (0.4 + (1.0 - (1.0 - part).powi(3)) * 0.95);
@@ -278,6 +283,7 @@ impl ButtonStyle for FirmStyle {
 /// One of a row of views: words alone until it is chosen.
 pub struct TabStyle {
     on_dark: bool,
+    accented: bool,
 }
 
 impl ButtonStyle for TabStyle {
@@ -298,7 +304,9 @@ impl ButtonStyle for TabStyle {
         } else {
             theme.foreground
         };
-        let text = if state.selected {
+        let text = if state.selected && self.accented {
+            theme.primary.background
+        } else if state.selected {
             ink
         } else {
             ink.gamma_multiply(0.68 + 0.32 * hover)
@@ -421,5 +429,15 @@ fn focus_ring(ui: &egui::Ui, button: &ButtonConfiguration<'_>) {
 /// The styles, shared so a `Button::style` can borrow them for `'static`.
 pub static SOFT: SoftStyle = SoftStyle;
 pub static FIRM: FirmStyle = FirmStyle;
-pub static TAB: TabStyle = TabStyle { on_dark: false };
-pub static OVERLAY_TAB: TabStyle = TabStyle { on_dark: true };
+pub static TAB: TabStyle = TabStyle {
+    on_dark: false,
+    accented: false,
+};
+pub static OVERLAY_TAB: TabStyle = TabStyle {
+    on_dark: true,
+    accented: false,
+};
+pub static TEST_SIDE: TabStyle = TabStyle {
+    on_dark: false,
+    accented: true,
+};

@@ -183,7 +183,7 @@ pub fn radio(app: &mut App, ui: &mut egui::Ui, seed: &str) {
     );
     if dj {
         use crate::mix::Direction;
-        if !refreshing && !uris.is_empty() {
+        let mix_details = || {
             let new = uris
                 .iter()
                 .filter(|uri| !app.studio.songs.contains_key(uri.as_str()))
@@ -208,25 +208,29 @@ pub fn radio(app: &mut App, ui: &mut egui::Ui, seed: &str) {
                     " · Limited selection"
                 });
             }
-            crate::theme::text(
-                ui,
-                reason,
-                crate::theme::regular(13.0),
-                app.palette.secondary,
-            );
-        }
+            reason
+        };
         ui.add_enabled_ui(!refreshing && !app.dj_mixing(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
                 let tuning = egui::Id::unique("dj-tuning");
-                let open = ui.data(|d| d.get_temp::<bool>(tuning)).unwrap_or(false);
+                let open = ui.data(|d| d.get_temp::<bool>(tuning)).unwrap_or(true);
                 if crate::theme::soft_button(
                     ui,
                     &app.palette,
                     Some(Icon::Settings),
-                    &gettext(locale, "Mix settings"),
+                    &if locale == crate::i18n::Locale::German {
+                        "Mix-Einstellungen".into()
+                    } else {
+                        gettext(locale, "Mix settings")
+                    },
                     open,
                 )
+                .on_hover_ui(|ui| {
+                    if !refreshing && !uris.is_empty() {
+                        ui.label(mix_details());
+                    }
+                })
                 .clicked()
                 {
                     ui.data_mut(|d| d.insert_temp(tuning, !open));
@@ -281,7 +285,7 @@ pub fn radio(app: &mut App, ui: &mut egui::Ui, seed: &str) {
         });
         if ui
             .data(|d| d.get_temp::<bool>(egui::Id::unique("dj-tuning")))
-            .unwrap_or(false)
+            .unwrap_or(true)
         {
             tuning(app, ui, refreshing || app.dj_mixing());
         }
@@ -337,15 +341,7 @@ fn tuning(app: &mut App, ui: &mut egui::Ui, busy: bool) {
                 (Mood::Drive, gettext(locale, "Night drive")),
                 (Mood::Focus, gettext(locale, "Focus")),
                 (Mood::Gaming, "Gaming".into()),
-                (
-                    Mood::Training,
-                    if locale == crate::i18n::Locale::German {
-                        "Training"
-                    } else {
-                        "Workout"
-                    }
-                    .into(),
-                ),
+                (Mood::Training, "Workout".into()),
                 (Mood::Wild, gettext(locale, "Surprise me")),
             ] {
                 if theme::soft_button(ui, &p, None, &label, profile.mood == mood).clicked() {
@@ -356,7 +352,11 @@ fn tuning(app: &mut App, ui: &mut egui::Ui, busy: bool) {
         });
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            let name = gettext(locale, "Discovery");
+            let name = if locale == crate::i18n::Locale::German {
+                "Entdeckungen".into()
+            } else {
+                gettext(locale, "Discovery")
+            };
             theme::text(ui, &*name, theme::medium(14.0), p.text);
             ui.spacing_mut().slider_width = (ui.available_width() - 66.0).clamp(96.0, 230.0);
             let slider =
@@ -375,7 +375,14 @@ fn tuning(app: &mut App, ui: &mut egui::Ui, busy: bool) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
             for (on, label) in [
-                (&mut profile.deep, gettext(locale, "Deep discovery")),
+                (
+                    &mut profile.deep,
+                    if locale == crate::i18n::Locale::German {
+                        "Tiefer suchen".into()
+                    } else {
+                        gettext(locale, "Deep discovery")
+                    },
+                ),
                 (&mut profile.continuous, gettext(locale, "Endless DJ")),
             ] {
                 ui.horizontal(|ui| {
@@ -385,7 +392,18 @@ fn tuning(app: &mut App, ui: &mut egui::Ui, busy: bool) {
                 });
             }
             ui.add_enabled_ui(!busy, |ui| {
-                if theme::pill_button(ui, &p, &gettext(locale, "Start new mix"), true).clicked() {
+                if theme::pill_button(
+                    ui,
+                    &p,
+                    &if locale == crate::i18n::Locale::German {
+                        "Neuer Mix".into()
+                    } else {
+                        gettext(locale, "Start new mix")
+                    },
+                    true,
+                )
+                .clicked()
+                {
                     app.actions
                         .push(crate::model::Action::SteerDj(crate::mix::Direction::Auto));
                 }
@@ -422,6 +440,9 @@ fn radio_actions<'a>(
 
 /// What the DJ does, in a line.
 pub(super) fn dj_line(locale: Locale) -> std::borrow::Cow<'static, str> {
+    if locale == crate::i18n::Locale::German {
+        return "Jedes Mal ein neuer Mix, abgestimmt auf deinen Geschmack.".into();
+    }
     gettext(
         locale,
         "A fresh mix every time: new songs that fit your taste",
@@ -498,7 +519,15 @@ pub(super) fn dj_cover(app: &App, ui: &egui::Ui, rect: egui::Rect, radius: f32) 
         base.lerp_to_gamma(C::BLACK, 0.68),
     ));
     let center = rect.center();
-    let r = rect.width() * (0.368 + 0.025 * beat + 0.008 * t.sin());
+    // Alternate the two 3.8 s keyframe passes on the existing motion clock.
+    let phase = 1. - ((t / (0.73 * 3.8)).rem_euclid(2.) - 1.).abs();
+    let blend = 0.5 - 0.5 * (std::f32::consts::TAU * phase).cos();
+    let (degrees, scale) = if phase < 0.5 {
+        (-26. * blend, 1. + 0.07 * blend)
+    } else {
+        (17. - 43. * blend, 1.05 + 0.02 * blend)
+    };
+    let r = rect.width() * (0.368 * scale + 0.025 * beat);
     for i in 0..10 {
         painter.circle_filled(
             center,
@@ -518,7 +547,7 @@ pub(super) fn dj_cover(app: &App, ui: &egui::Ui, rect: egui::Rect, radius: f32) 
         for (j, v) in levels[..=ny].iter_mut().enumerate() {
             *v = -(std::f32::consts::PI * j as f32 / ny as f32).cos();
         }
-        let tilt = -0.37 + 0.15 * (t * 0.53).sin();
+        let tilt = -0.37 + degrees.to_radians();
         let (sn, cs) = tilt.sin_cos();
         let point = |x: f32, y: f32| center + vec2(cs * x - sn * y, sn * x + cs * y) * r;
         for i in 0..=nx {

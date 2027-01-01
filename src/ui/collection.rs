@@ -217,6 +217,9 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
                 24.0
             } else if short {
                 30.0
+            } else if hero.dj && cover_size > 200.0 {
+                ui.add_space(5.);
+                56.0
             } else if cover_size > 200.0 {
                 48.0
             } else {

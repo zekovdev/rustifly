@@ -1099,6 +1099,7 @@ pub struct App {
     pub(crate) seen_releases: Vec<String>,
     pub(crate) release_visit: Option<(u64, HashSet<String>)>,
     pub(crate) studio: crate::studio::Studio,
+    pub(crate) listening_lab: Option<Box<crate::listening::Lab>>,
     pub(crate) studio_session: crate::studio::Session,
     pub(crate) folder_colors: std::collections::BTreeMap<String, u8>,
     dj_progress: listening::Listening,
@@ -1937,7 +1938,7 @@ impl App {
             .last_page
             .as_deref()
             .and_then(Page::decode)
-            .filter(|page| !matches!(page, Page::Settings | Page::Queue))
+            .filter(|page| !matches!(page, Page::Settings | Page::Queue | Page::SoundStudio))
             .unwrap_or(Page::Home);
 
         let palette = settings.fixed_palette().unwrap_or_else(Palette::dark);
@@ -2059,6 +2060,7 @@ impl App {
             seen_releases: session.seen_releases.clone(),
             release_visit: None,
             studio: session.studio.clone(),
+            listening_lab: None,
             studio_session: Default::default(),
             folder_colors: session.folder_colors.clone(),
             dj_progress: Default::default(),
@@ -2436,6 +2438,8 @@ impl App {
     /// The window is gone but the process stays: audio, the tray, and the
     /// media controls keep running until Show or Quit.
     pub fn window_gone(&mut self) {
+        // The local test loop must not outlive its controls in the tray.
+        self.listening_lab = None;
         self.window_hidden = true;
         self.hide_intent = false;
         self.wants_show = false;
@@ -5127,7 +5131,7 @@ impl App {
                     self.refresh_queue(true);
                 }
             }
-            Page::Settings => {}
+            Page::Settings | Page::SoundStudio => {}
         }
     }
 
@@ -7659,6 +7663,7 @@ impl App {
                 }
             }
             Page::Settings => self.refresh_autostart(),
+            Page::SoundStudio => {}
         }
     }
 
@@ -16696,6 +16701,7 @@ impl App {
             Action::SetAudioDevice(device) => {
                 if self.settings.audio_device != device {
                     self.settings.audio_device = device;
+                    self.listening_lab = None;
                     self.load_device_eq();
                     self.sync_audio_profile();
                     self.mark_settings_dirty();
@@ -16964,6 +16970,21 @@ impl App {
             Action::ToggleEq => {
                 self.settings.eq_on = !self.settings.eq_on;
                 self.push_eq();
+            }
+            Action::StudioBands(bands) => {
+                self.settings.eq_bands_db =
+                    bands.map(|db| db.clamp(-crate::eq::RANGE_DB, crate::eq::RANGE_DB));
+                self.settings.eq_on = true;
+                self.push_eq();
+            }
+            Action::Listen => {
+                let pause = self.believed_playing();
+                if let Some(lab) = self.listening_lab.as_mut() {
+                    lab.toggle();
+                    if pause && lab.playing() {
+                        self.apply(Action::TogglePlay, ctx);
+                    }
+                }
             }
             Action::SetEqBand(band, gain_db) => {
                 if let Some(slot) = self.settings.eq_bands_db.get_mut(band) {

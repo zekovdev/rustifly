@@ -293,7 +293,15 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         if !editing_text {
             // Space always controls the current song, even when a song row
             // or button has focus. Enter still activates the focused control.
-            key(Modifiers::NONE, Key::Space, Action::TogglePlay);
+            key(
+                Modifiers::NONE,
+                Key::Space,
+                if app.listening_lab.is_some() {
+                    Action::Listen
+                } else {
+                    Action::TogglePlay
+                },
+            );
             key(Modifiers::ALT, Key::ArrowLeft, Action::Back);
             key(Modifiers::ALT, Key::ArrowRight, Action::Forward);
             key(Modifiers::COMMAND, Key::ArrowLeft, Action::Previous);

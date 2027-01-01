@@ -127,12 +127,12 @@ fn tools(app: &mut App, ui: &mut egui::Ui, palette: &Palette, open: &mut Option<
         ui,
         palette,
         Icon::AudioLines,
-        "Rustifly Studio",
-        super::studio::is_open(ui.ctx()),
+        super::listening::title(locale),
+        *app.page() == Page::SoundStudio,
     )
     .clicked()
     {
-        super::studio::open(ui.ctx(), 0);
+        app.actions.push(Action::Open(Page::SoundStudio));
     }
 }
 

@@ -1788,6 +1788,10 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 app.actions.push(Action::SettingsChanged);
             }
             "settings-look" => app.demo_settings_filter = Some("Look".into()),
+            "sound-studio" => {
+                app.settings.eq_on = true;
+                app.settings.eq_bands_db = crate::listening::PRESETS[0];
+            }
             // Settings filtered down to the equalizer, with Rock applied.
             "settings-equalizer" => {
                 app.demo_settings_filter = Some("Equalizer".into());
@@ -2732,6 +2736,35 @@ pub(crate) mod tests {
             .platform_output
             .accesskit_update
             .expect("screen-reader tree")
+    }
+
+    #[test]
+    fn sound_studio_presets_change_the_real_eq_and_release_the_worker_on_exit() {
+        let (ctx, mut app) = accessible_app("listening-presets");
+        apply_flags(&mut app, Some("sound"), Some("focus,sound-studio"));
+        let tree = accessible_frame(&ctx, &mut app, vec![]);
+        assert!(app.listening_lab.is_some());
+        let target = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Deep bass"))
+            .expect("Deep bass preset")
+            .0;
+        accessible_frame(
+            &ctx,
+            &mut app,
+            vec![accessible_action(
+                target,
+                egui::accesskit::Action::Click,
+                None,
+            )],
+        );
+        assert_eq!(app.output_eq().bands_db, crate::listening::PRESETS[1]);
+        assert!(app.output_eq().on);
+        assert!(!app.listening_lab.as_ref().unwrap().playing());
+        apply_flags(&mut app, Some("home"), Some("focus"));
+        accessible_frame(&ctx, &mut app, vec![]);
+        assert!(app.listening_lab.is_none());
     }
 
     #[test]

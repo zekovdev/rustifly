@@ -162,6 +162,10 @@ fn bar(app: &mut App, ui: &mut egui::Ui) {
                 ..palette
             };
             crate::liquid::glass(ui, &sheet, behind, crate::liquid::Glass::Player);
+            if app.listening_lab.is_some() && app.lyrics_fullscreen.is_none() {
+                super::listening::footer(app, ui, rect);
+                return;
+            }
             let width = rect.width();
             if width < 550.0 {
                 let split =

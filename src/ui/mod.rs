@@ -13,6 +13,7 @@ pub mod home;
 mod keys;
 pub mod library;
 mod line;
+mod listening;
 pub mod login;
 mod looks;
 mod lyrics;
@@ -50,6 +51,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let signed_in = app.is_connected() && app.user.is_some();
     let connecting = matches!(app.auth, AuthStatus::Connecting | AuthStatus::Starting)
         || (app.is_connected() && app.user.is_none());
+    if !signed_in || *app.page() != Page::SoundStudio || app.lyrics_fullscreen.is_some() {
+        app.listening_lab = None;
+    }
     if !signed_in {
         player_bar::end_tint_session(ctx);
         login::show(app, ui, connecting);
@@ -181,7 +185,7 @@ fn page_wash(app: &mut App, ctx: &Context) -> Option<crate::liquid::Wash> {
     let page = app.page();
     let overview = matches!(
         page,
-        Page::Home | Page::Search | Page::Settings | Page::Queue
+        Page::Home | Page::Search | Page::Settings | Page::SoundStudio | Page::Queue
     );
     // Countdown pages own their hero gradient.
     let countdown = matches!(page, Page::Album(id)
@@ -224,8 +228,8 @@ fn sheet_frame(inner: Margin, left: bool, right: bool) -> Frame {
 }
 
 /// How long a page and a panel take to come in, and how far they travel.
-const PAGE_SECONDS: f32 = 0.22;
-const PAGE_RISE: f32 = 18.0;
+const PAGE_SECONDS: f32 = 0.31;
+const PAGE_RISE: f32 = 6.0;
 const PANEL_SECONDS: f32 = 0.25;
 const PANEL_SLIDE: f32 = 28.0;
 
@@ -239,7 +243,11 @@ fn enter<R>(
 ) -> R {
     let part = crate::motion::entrance(ui.ctx(), id, seconds);
     let shown = |ui: &mut egui::Ui| {
-        ui.multiply_opacity(part);
+        ui.multiply_opacity(if seconds == PAGE_SECONDS {
+            0.64 + 0.36 * part
+        } else {
+            part
+        });
         add_contents(ui)
     };
     if part >= 1.0 {
@@ -560,6 +568,7 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                                 Page::Radio(seed) => radio::radio(app, ui, &seed),
                                 Page::Queue => queue::page(app, ui),
                                 Page::Settings => settings::show(app, ui),
+                                Page::SoundStudio => listening::show(app, ui),
                             }
                         });
                     });
@@ -1059,7 +1068,7 @@ pub fn blend(base: Color32, tint: Color32, amount: f32) -> Color32 {
 
 /// How long a toast takes to fade in, and to fade out at the end of its
 /// life.
-const TOAST_FADE_IN: f32 = 0.15;
+const TOAST_FADE_IN: f32 = 0.28;
 const TOAST_FADE_OUT: f32 = 0.4;
 
 /// How much of a toast `age` seconds old shows: it fades in and, at the end
@@ -1158,7 +1167,7 @@ fn toasts(app: &mut App, ctx: &egui::Context, bottom_offset: f32) {
                 );
                 let size = vec2(galley.size().x + 68.0, galley.size().y.max(26.0) + 22.0);
                 let (bounds, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                let bounds = bounds.translate(vec2(0.0, (1.0 - alpha).powi(2) * 7.0));
+                let bounds = bounds.translate(vec2(0.0, (1.0 - alpha).powi(2) * 9.0));
                 {
                     let mut layer = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
                     let ui = &mut layer;
