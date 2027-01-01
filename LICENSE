@@ -1,0 +1,83 @@
+Rustifly contribution license
+Copyright (c) 2026 zekovdev. All rights reserved except as stated below.
+
+Scope
+
+These terms cover the original Rustifly code, modifications, artwork,
+branding and documentation to the extent that zekovdev can license them.
+Third-party material keeps its own terms. Earlier grants, including MIT
+licenses for material covered by them, remain in effect. Nothing here
+limits rights under applicable law that cannot be waived, or the rights
+users receive under GitHub's Terms of Service, including public forks.
+
+Working on Rustifly
+
+You may read and review the source. For the sole purpose of contributing
+to the official Rustifly project, zekovdev grants you a worldwide,
+non-exclusive, royalty-free license to do the following:
+
+- Fork the project on GitHub, clone it and keep working copies.
+- Modify, build, run and test it locally or in a development environment
+  you control, including automated tests.
+- Share your changes in a GitHub contribution fork, collaborate on them,
+  submit pull requests and post relevant excerpts, screenshots and
+  recordings for review in the project's issues and pull requests.
+
+This includes investigating bugs, testing fixes, developing features,
+improving accessibility, translating and writing documentation. You do not
+need advance permission to begin or have to submit an unsuccessful attempt.
+
+Attribution and forks
+
+Keep the project name, this license and all applicable notices intact.
+Display these two lines prominently at the top of the README in each fork:
+
+    Rustifly by zekovdev
+    https://github.com/zekovdev/rustifly
+
+Keep the notice identifying other copies as unofficial. Identify your
+changes in the commit history. You may take credit for your own work.
+Do not claim ownership of Rustifly, imply endorsement by zekovdev, or
+present a fork, modified build or unapproved change as official. Use the
+name and logo only to identify the project and your work on it.
+
+Limits
+
+Credit by itself does not authorize any additional use. Unless you have
+prior written permission from zekovdev, you may not use the covered
+material for another project or service, rebrand it, sell it, sublicense
+it, publish builds, distribute copies outside the contribution process,
+or use your builds as a personal music player. The permission to build
+and run the source is for Rustifly development and testing only.
+
+If zekovdev supplies you with an official Rustifly binary for personal
+use, you may install and run it on your own devices for personal,
+non-commercial use and make copies needed for that purpose. This does
+not authorize redistribution. Separate written grants remain valid.
+
+Contributions
+
+By submitting work for inclusion, you confirm that you have the right
+to do so. You retain your rights in your original contribution. You grant
+zekovdev a perpetual, irrevocable, worldwide, non-exclusive, royalty-free
+license to use, reproduce, modify, display, distribute and sublicense
+your contribution as part of Rustifly, including its source, documentation
+and official binary releases. You also license your contribution to
+other contributors under these same contribution terms. Clearly identify
+any third-party material and its license before submission.
+
+Only zekovdev decides which changes enter the official project. Submitting
+a contribution does not guarantee acceptance or release.
+
+For additional permissions, contact https://github.com/zekovdev.
+
+Third-party material
+
+The original upstream software and its MIT-licensed translations remain
+under the MIT License. See entry [92] in THIRD-PARTY-NOTICES.txt for the
+full copyright and permission notice. Keep that file with this license
+in source copies and distributions. The MIT grant does not extend to
+the separately protected Rustifly additions described above.
+
+Other components retain their own licenses. For bundled fonts, icons
+and Cast test material, see entries [1] to [4] in the same file.
