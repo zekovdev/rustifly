@@ -151,7 +151,13 @@ def mem(pid):
         begin, end, kern, user = (ct.c_ulonglong() for _ in range(4))
         if not k.GetProcessTimes(h, ref(begin), ref(end), ref(kern), ref(user)):
             raise ct.WinError()
-        return (m.commit, m.working, m.faults, (kern.value + user.value) / 10000000.0, begin.value)
+        # CPU time can be quantized to a scheduler tick. Keep cycle counts
+        # separate: they are useful for short trials, but aren't wall time.
+        cycles = ct.c_ulonglong()
+        if not k.QueryProcessCycleTime(h, ref(cycles)):
+            raise ct.WinError()
+        return (m.commit, m.working, m.faults, (kern.value + user.value) / 10000000.0,
+                begin.value, cycles.value)
     finally:
         k.CloseHandle(h)
 
@@ -211,7 +217,7 @@ def interval(pid, a, b):
     for label, group in [('app', {pid}), ('solo', s), ('pair', {pid} | s), ('tree', set(d))]:
         for key, idx in [('private', 0), ('ws', 1)]:
             r[label + '_' + key] = sum(d[i][idx] for i in group)
-        for key, idx, scale in [('faults', 2, 1), ('cpu', 3, 100)]:
+        for key, idx, scale in [('faults', 2, 1), ('cpu', 3, 100), ('cycles_per_s', 5, 1)]:
             diff = sum(d[i][idx] - a[1][i][idx] for i in group if i in a[1])
             r[label + '_' + key] = diff * scale / dt
         # PDH running times use 100 ns units. Add activity on the same

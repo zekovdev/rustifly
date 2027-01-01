@@ -18,6 +18,8 @@ pub struct Studio {
     pub rules: Vec<Rule>,
     pub shelves: Vec<u8>,
     pub hidden: Vec<u8>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub layouts: BTreeMap<u8, HomeLayout>,
     pub eq: BTreeMap<String, DeviceEq>,
     pub covers: BTreeMap<String, Artwork>,
     pub preferred: Option<String>,
@@ -254,7 +256,32 @@ pub(crate) fn version_rows<'a>(rows: impl Iterator<Item = (usize, &'a Track)>) -
 }
 
 pub const DEFAULT_SHELVES: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HomeLayout {
+    order: Vec<u8>,
+    hidden: Vec<u8>,
+}
+
 impl Studio {
+    pub fn save_layout(&mut self, slot: u8) {
+        self.layouts.insert(
+            slot,
+            HomeLayout {
+                order: self.order().to_vec(),
+                hidden: self.hidden.clone(),
+            },
+        );
+    }
+
+    pub fn restore_layout(&mut self, slot: u8) -> bool {
+        let Some(layout) = self.layouts.get(&slot) else {
+            return false;
+        };
+        self.shelves.clone_from(&layout.order);
+        self.hidden.clone_from(&layout.hidden);
+        true
+    }
+
     pub fn output_offset(&self, id: &str) -> i16 {
         self.output_offsets
             .iter()
@@ -441,6 +468,24 @@ pub(crate) struct Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn home_profiles_survive_roundtrip_independently() {
+        let mut s: Studio = serde_json::from_str("{}").unwrap();
+        assert!(!s.restore_layout(0));
+        s.shelves = vec![5, 2];
+        s.hidden = vec![3];
+        s.save_layout(0);
+        s.shelves.clear();
+        s.hidden.clear();
+        s.save_layout(1);
+        let mut loaded: Studio = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert!(loaded.restore_layout(0));
+        assert_eq!(&loaded.order()[..2], &[5, 2]);
+        assert_eq!(loaded.hidden, vec![3]);
+        assert!(loaded.restore_layout(1));
+        assert_eq!(loaded.order(), s.order());
+        assert!(loaded.hidden.is_empty());
+    }
     #[test]
     fn three_hours_of_ticks_survive_save_resume_and_private_mode() {
         let mut journal = Studio::default();

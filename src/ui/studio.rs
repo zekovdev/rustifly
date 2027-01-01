@@ -893,6 +893,36 @@ fn layout(app: &mut App, ui: &mut Ui) -> bool {
     let mut dirty = false;
     let p = app.palette;
     theme::text(ui, t("Startseite", "Home"), theme::bold(18.), p.text);
+    ui.horizontal_wrapped(|ui| {
+        let mut slot = selection(ui, "home-layout").min(2);
+        for i in 0..3 {
+            if ui
+                .selectable_label(slot == i, format!("{} {}", t("Profil", "Profile"), i + 1))
+                .clicked()
+            {
+                slot = i;
+                select(ui, "home-layout", i);
+            }
+        }
+        let exists = app.studio.layouts.contains_key(&(slot as u8));
+        if ui
+            .add_enabled(exists, egui::Button::new(t("Laden", "Load")))
+            .clicked()
+        {
+            dirty |= app.studio.restore_layout(slot as u8);
+        }
+        if ui
+            .button(if exists {
+                t("Überschreiben", "Overwrite")
+            } else {
+                t("Speichern", "Save")
+            })
+            .clicked()
+        {
+            app.studio.save_layout(slot as u8);
+            dirty = true;
+        }
+    });
     let order = app.studio.order();
     let labels = [
         t("Schnellzugriff", "Quick access"),

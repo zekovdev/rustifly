@@ -10,6 +10,7 @@ use crate::settings::{LanguageChoice, ProxyMode, ThemeChoice};
 use crate::theme::{self, Icon, Palette};
 
 use super::widgets;
+mod music_check;
 
 const PLAYBACK_DIRTY_ID: &str = "playback-settings-dirty";
 pub(crate) const PERSONAL_APP_FOCUS_ID: &str = "focus-personal-app-setup";
@@ -1225,6 +1226,9 @@ fn sections(app: &mut App, ui: &mut egui::Ui, filter: &str, area: Option<Area>) 
                     }
                 },
             );
+            if has_folder && needle.is_empty() {
+                music_check::show(app, ui);
+            }
             if multiple && needle.is_empty() {
                 for root in app.settings.music_folders() {
                     ui.horizontal_wrapped(|ui| {

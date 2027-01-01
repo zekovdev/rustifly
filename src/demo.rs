@@ -1375,6 +1375,19 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     first.pinned = true;
                 }
             }
+            "chapters" => {
+                let mut ep = episode(0, 0);
+                ep.name = "Inside the studio".into();
+                ep.description =
+                    "00:00 Intro\n01:10 Recording\n07:40 Mixing\n24:11 Mastering".into();
+                if let Some(remote) = &mut app.remote {
+                    remote.state.item = Some(PlayableItem::Episode(ep));
+                    remote.state.currently_playing_type = Some("episode".into());
+                    remote.state.context = None;
+                }
+                app.show_queue_panel = true;
+                app.queue_tab = QueueTab::Info;
+            }
             "info" => {
                 app.show_queue_panel = true;
                 app.queue_tab = QueueTab::Info;

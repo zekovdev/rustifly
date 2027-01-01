@@ -1,5 +1,6 @@
 //! The playback queue, as a page or as a side panel.
 
+mod chapters;
 mod set;
 use std::sync::Arc;
 

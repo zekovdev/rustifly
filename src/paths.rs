@@ -224,6 +224,13 @@ impl AppDirs {
             .join(account_file_name(account_id))
     }
 
+    pub(crate) fn music_inventory_file(&self, account_id: &str) -> PathBuf {
+        self.cache
+            .join("library")
+            .join("music-check")
+            .join(account_file_name(account_id))
+    }
+
     /// The account's last Home shelves, shown while Home is read again.
     pub fn home_cache_file(&self, account_id: &str) -> PathBuf {
         self.cache.join("home").join(account_file_name(account_id))

@@ -235,6 +235,33 @@ pub fn thumbnail<const C: usize>(src: &[u8], width: u32, height: u32, nw: u32, n
         nw <= width && nh <= height && nw > 0 && nh > 0 && width > 0 && height > 0,
         "{width}x{height} -> {nw}x{nh}"
     );
+    // At exactly 2:1 every span is two pixels. Consecutive row pairs avoid
+    // building span tables and branching on four sample shapes per output.
+    if width - nw == nw && height - nh == nh {
+        let row = width as usize * C;
+        let mut out = vec![0; row / 2 * nh as usize];
+        for (pair, line) in src[..row * height as usize]
+            .chunks_exact(row * 2)
+            .zip(out.chunks_exact_mut(row / 2))
+        {
+            let (top, bottom) = pair.split_at(row);
+            for (([a, b], [c, d]), dst) in top
+                .as_chunks::<C>()
+                .0
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(bottom.as_chunks::<C>().0.as_chunks::<2>().0)
+                .zip(line.as_chunks_mut::<C>().0)
+            {
+                for i in 0..C {
+                    let sum = a[i] as u16 + b[i] as u16 + c[i] as u16 + d[i] as u16;
+                    dst[i] = ((sum + 2) >> 2) as u8;
+                }
+            }
+        }
+        return out;
+    }
     let w = width as usize;
     let x_ratio = width as f32 / nw as f32;
     let y_ratio = height as f32 / nh as f32;
@@ -744,6 +771,18 @@ mod tests {
 
     #[test]
     fn thumbnail_matches_the_image_crate_pixel_for_pixel() {
+        for (w, h) in [(2, 2), (64, 64), (154, 98), (640, 640)] {
+            let a = rgb(w, h);
+            let b = rgba(w, h);
+            assert_eq!(
+                thumbnail::<3>(a.as_raw(), w, h, w / 2, h / 2),
+                image::imageops::thumbnail(&a, w / 2, h / 2).into_raw()
+            );
+            assert_eq!(
+                thumbnail::<4>(b.as_raw(), w, h, w / 2, h / 2),
+                image::imageops::thumbnail(&b, w / 2, h / 2).into_raw()
+            );
+        }
         for (w, h) in [(97, 61), (160, 120), (240, 240), (333, 217)] {
             let src = rgb(w, h);
             for (nw, nh) in [(1, 1), (7, 5), (48, 48), (96, 31), (w, h), (w / 2, h / 3)] {

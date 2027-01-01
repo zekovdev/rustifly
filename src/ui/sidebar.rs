@@ -877,6 +877,48 @@ pub(crate) struct PlaylistRows {
     entries: Vec<Entry>,
 }
 
+/// Keep the same rootlist, collapse state and permission filtering as the full shelf.
+/// The two permanent shortcuts have their own slots in the dock.
+pub(super) fn dock_tree(app: &mut App) -> Option<PlaylistRows> {
+    if !app
+        .rootlist
+        .iter()
+        .any(|e| matches!(e, crate::player::RootlistEntry::FolderStart { .. }))
+    {
+        return None;
+    }
+    let cached = app.sidebar_rows.take();
+    let view = PlaylistView {
+        app,
+        sort: LibrarySort::Spotify,
+        needle: "",
+    };
+    let key = egui::util::hash(("dock-tree", &view));
+    if let Some(rows) = cached.as_ref()
+        && rows.key == key
+    {
+        return cached;
+    }
+    let mut entries = cached.map(|rows| rows.entries).unwrap_or_default();
+    entries.clear();
+    folder_rows(app, app.user_id().unwrap_or_default(), &mut entries);
+    Some(PlaylistRows { key, entries })
+}
+
+impl PlaylistRows {
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub(super) fn playlist(&self, n: usize) -> Option<usize> {
+        self.entries.get(n)?.playlist_index
+    }
+    pub(super) fn folder(&self, n: usize) -> Option<(&str, &str, bool)> {
+        let entry = self.entries.get(n)?;
+        let (id, closed, _) = entry.folder.as_ref()?;
+        Some((id, &entry.name, *closed))
+    }
+}
+
 struct PlaylistView<'a> {
     app: &'a App,
     sort: LibrarySort,

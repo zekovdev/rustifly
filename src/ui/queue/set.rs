@@ -38,6 +38,35 @@ pub(super) fn info(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
         }
+        if now.is_episode
+            && let Some(description) = super::chapters::description(app, &now.uri)
+        {
+            let chapters = super::chapters::parse(description, now.duration_ms);
+            if !chapters.is_empty() {
+                ui.add_space(8.);
+                theme::text(
+                    ui,
+                    if de { "Kapitel" } else { "Chapters" },
+                    theme::semibold(14.),
+                    p.secondary,
+                );
+                let current = chapters.partition_point(|(at, _)| *at <= now.position_ms);
+                let mut seek = None;
+                for (i, (at, title)) in chapters.into_iter().enumerate() {
+                    let text = format!("{}   {title}", crate::util::format_duration_ms(at));
+                    let active = i + 1 == current;
+                    let label =
+                        egui::RichText::new(text).color(if active { p.accent } else { p.text });
+                    let row = egui::Button::selectable(active, label).wrap();
+                    if ui.add_enabled(now.can_control, row).clicked() {
+                        seek = Some(at);
+                    }
+                }
+                if let Some(at) = seek {
+                    app.actions.push(Action::Seek(at));
+                }
+            }
+        }
         ui.add_space(10.);
     }
     if let Some(from) = app.playing_from() {

@@ -627,7 +627,7 @@ fn tile(app: &mut App, ui: &mut egui::Ui, tile: &Tile, size: Vec2, feature: bool
         let context_here = if song.is_some() {
             uri.as_deref().is_some_and(|uri| app.showing_uri(uri))
         } else {
-            uri.is_some() && app.playing_context_uri().as_deref() == uri.as_deref()
+            uri.is_some() && app.playing_context().as_deref() == uri.as_deref()
         };
         let playing_here = context_here && app.believed_playing();
         let picture = |ui: &egui::Ui, at: Rect, radius: f32| {

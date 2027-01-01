@@ -63,12 +63,11 @@ fn places(app: &mut App, ui: &mut egui::Ui, palette: &Palette, open: &mut Option
         theme::logo(ui, rect.center(), 32.0);
         ui.add_space(8.0);
     }
-    let page = app.page().clone();
     for (icon, label, target) in [
         (Icon::House, gettext(locale, "Home"), Page::Home),
         (Icon::Search, gettext(locale, "Search"), Page::Search),
     ] {
-        let here = page == target;
+        let here = app.page() == &target;
         if place(ui, palette, icon, &label, here, open).clicked() {
             app.actions.push(if target == Page::Search {
                 Action::FocusSearch
@@ -387,6 +386,7 @@ fn covers(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
         return;
     }
     let height = ((height + SPACING) / (BUTTON + SPACING)).floor() * (BUTTON + SPACING) - SPACING;
+    let tree = super::sidebar::dock_tree(app);
     let lists = app
         .library
         .playlists
@@ -394,24 +394,45 @@ fn covers(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
         .map(Vec::as_slice)
         .unwrap_or_default();
     let px = app.art_px(40.);
-    let current = app.page().clone();
+    let current = app.page();
+    let rows = tree.as_ref().map_or(lists.len(), |t| t.len());
     let mut go = None;
     egui::ScrollArea::vertical()
         .id_salt("dock-covers")
         .max_height(height)
         .auto_shrink([false, true])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show_rows(ui, BUTTON, lists.len() + 2, |ui, range| {
+        .show_rows(ui, BUTTON, rows + 2, |ui, range| {
             for index in range {
                 let (rect, hit) = ui.allocate_exact_size(Vec2::splat(BUTTON), Sense::click());
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
+                let row = index.saturating_sub(2);
+                let folder = tree
+                    .as_ref()
+                    .filter(|_| index >= 2)
+                    .and_then(|t| t.folder(row));
+                let list = tree.as_ref().and_then(|t| t.playlist(row)).unwrap_or(row);
                 let (title, image, icon) = match index {
                     0 => ("Rustifly DJ", None, Icon::Sparkles),
                     1 => ("Liked Songs", None, Icon::Heart),
-                    i => {
-                        let list = &lists[i - 2];
+                    _ if folder.is_some() => {
+                        let (_, name, closed) = folder.unwrap();
+                        (
+                            name,
+                            None,
+                            if closed {
+                                Icon::ChevronRight
+                            } else {
+                                Icon::ChevronDown
+                            },
+                        )
+                    }
+                    _ => {
+                        let Some(list) = lists.get(list) else {
+                            continue;
+                        };
                         (
                             list.name.as_str(),
                             pick_image(&list.images, px),
@@ -419,16 +440,16 @@ fn covers(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                         )
                     }
                 };
-                let here = match (&current, index) {
+                let here = match (current, index) {
                     (Page::LikedSongs, 1) => true,
-                    (Page::Playlist(id), i) if i >= 2 => *id == lists[i - 2].id,
+                    (Page::Playlist(id), i) if i >= 2 && folder.is_none() => *id == lists[list].id,
                     _ => false,
                 };
                 let fade = ui
                     .ctx()
                     .animate_bool(hit.id, hit.hovered() || hit.has_focus());
                 let area = rect.shrink(3. - fade * 2.);
-                if index <= 1 {
+                if index <= 1 || folder.is_some() {
                     ui.painter().rect_filled(
                         area,
                         9.,
@@ -446,10 +467,14 @@ fn covers(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                         if index == 0 { p.accent } else { p.text },
                     );
                 } else {
-                    super::widgets::paint_cover(
+                    super::widgets::paint_cover_with_thumbnail(
                         ui,
                         p,
-                        image,
+                        super::widgets::CoverSources {
+                            requested: image,
+                            sample_size: Some(Vec2::splat(BUTTON - 2.)),
+                            ..Default::default()
+                        },
                         area,
                         9.,
                         icon,
@@ -469,7 +494,10 @@ fn covers(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                     go = Some(match index {
                         0 => Action::PlayDj,
                         1 => Action::Open(Page::LikedSongs),
-                        i => Action::Open(Page::Playlist(lists[i - 2].id.clone())),
+                        _ => match folder {
+                            Some((id, _, _)) => Action::ToggleLibraryFolder(id.to_owned()),
+                            None => Action::Open(Page::Playlist(lists[list].id.clone())),
+                        },
                     });
                 }
                 let name = if index == 1 {
@@ -484,6 +512,9 @@ fn covers(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                     .on_hover_text(name.as_ref());
             }
         });
+    if tree.is_some() {
+        app.sidebar_rows = tree;
+    }
     if let Some(action) = go {
         app.actions.push(action);
     }

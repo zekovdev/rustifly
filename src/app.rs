@@ -2841,11 +2841,15 @@ impl App {
 
     /// Context shown as playing, including pending local play requests.
     pub fn playing_context_uri(&self) -> Option<String> {
+        self.playing_context().map(std::borrow::Cow::into_owned)
+    }
+
+    pub(crate) fn playing_context(&self) -> Option<std::borrow::Cow<'_, str>> {
         let remote = self
             .remote
             .as_ref()
             .and_then(|remote| remote.state.context.as_ref())
-            .map(|context| crate::link::canonical_context_uri(&context.uri));
+            .map(|context| crate::link::context_uri(&context.uri));
         if let Some(assumed) = &self.assumed_context {
             let held = assumed.at.elapsed() < ASSUMED_CONTEXT_HOLD;
             // A filtered or sorted context plays as plain tracks and will not
@@ -2854,12 +2858,11 @@ impl App {
             // tells the story from before, whatever device it describes.
             let contradicted = self.remote.as_ref().is_some_and(|snapshot| {
                 snapshot.received_at > assumed.at
-                    && snapshot.state.context.as_ref().is_some_and(|context| {
-                        crate::link::canonical_context_uri(&context.uri) != assumed.uri
-                    })
+                    && remote.as_deref().is_some_and(|uri| uri != assumed.uri)
             });
             if held || self.remote_lags_local() || (!contradicted && self.believed_playing()) {
-                return (!assumed.uri.is_empty()).then(|| assumed.uri.clone());
+                return (!assumed.uri.is_empty())
+                    .then_some(std::borrow::Cow::Borrowed(assumed.uri.as_str()));
             }
         }
         remote

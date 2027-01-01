@@ -866,7 +866,7 @@ fn song(
 }
 
 fn artist_card(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
-    let context_here = app.playing_context_uri().as_deref() == Some(artist.uri.as_str());
+    let context_here = app.playing_context().as_deref() == Some(artist.uri.as_str());
     let playing_here = context_here && app.believed_playing();
     let card_art = app.art_px(widgets::CARD_ART);
     let card = widgets::card(
@@ -938,7 +938,7 @@ fn album_card(app: &mut App, ui: &mut egui::Ui, album: &crate::api::models::Albu
         album.year().unwrap_or(""),
         crate::api::models::join_names(album.artists.iter().map(|a| a.name.as_str()))
     );
-    let context_here = app.playing_context_uri().as_deref() == Some(album.uri.as_str());
+    let context_here = app.playing_context().as_deref() == Some(album.uri.as_str());
     let playing_here = context_here && app.believed_playing();
     let card_art = app.art_px(widgets::CARD_ART);
     let card = widgets::card(
@@ -1012,7 +1012,7 @@ fn albums_grid(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {
 }
 
 fn playlist_card(app: &mut App, ui: &mut egui::Ui, playlist: &crate::api::models::Playlist) {
-    let context_here = app.playing_context_uri().as_deref() == Some(playlist.uri.as_str());
+    let context_here = app.playing_context().as_deref() == Some(playlist.uri.as_str());
     let playing_here = context_here && app.believed_playing();
     let card_art = app.art_px(widgets::CARD_ART);
     let card = widgets::card(
