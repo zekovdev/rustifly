@@ -747,7 +747,9 @@ impl PlaylistItem {
 pub struct SavedTrack {
     #[serde(default)]
     pub added_at: Option<String>,
-    pub track: Track,
+    /// The server list, visible rows and pending disk snapshot share the
+    /// same immutable metadata. Serde still reads and writes a track object.
+    pub track: std::sync::Arc<Track>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]

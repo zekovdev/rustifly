@@ -291,6 +291,8 @@ struct WakingDevice {
     id: String,
     play: bool,
     since: Instant,
+    /// A poll already in flight cannot confirm this failed transfer.
+    after_poll: u64,
     /// When to try again, or `None` while a try is on its way.
     retry_at: Option<Instant>,
     /// Device lists in a row that no longer had it.
@@ -1276,7 +1278,7 @@ pub struct App {
     #[cfg(test)]
     menu_picks: Vec<crate::mac_menu::MenuCommand>,
     /// Playback snapshot for the current frame, built once per redraw.
-    frame_now: Option<NowPlaying>,
+    frame_now: Option<Arc<NowPlaying>>,
     /// How often a fresh accessibility tree goes to the platform while the
     /// window repaints faster than any assistive technology reads it.
     accessibility: AccessibilityPace,
@@ -3221,8 +3223,16 @@ impl App {
         }
     }
 
+    /// Panels that also need mutable app access can hold this frame's track
+    /// without deep copying its strings, artwork and artists.
+    pub(crate) fn shared_now(&self) -> Option<Arc<NowPlaying>> {
+        self.frame_now
+            .clone()
+            .or_else(|| self.now_playing().map(Arc::new))
+    }
+
     pub fn now_playing(&self) -> Option<NowPlaying> {
-        if let Some(now) = &self.frame_now {
+        if let Some(now) = self.frame_now.as_deref() {
             return Some(now.clone());
         }
         self.requested_track_preview()
@@ -3247,7 +3257,7 @@ impl App {
             Some(now) => self.ease_remote_clock(now),
             None => self.shown_clock = None,
         }
-        self.frame_now = now;
+        self.frame_now = now.map(Arc::new);
     }
 
     /// Eases the position shown for a song on another device onto the
@@ -3704,7 +3714,7 @@ impl App {
             return None;
         }
         let owned;
-        let now = if let Some(frame) = &self.frame_now {
+        let now = if let Some(frame) = self.frame_now.as_deref() {
             frame
         } else {
             owned = self.now_playing()?;
@@ -5735,7 +5745,7 @@ impl App {
                 .liked
                 .loaded()
                 .find(|item| item.track.uri == uri)
-                .map(|item| item.track.clone())
+                .map(|item| (*item.track).clone())
         } else {
             None
         };
@@ -9292,6 +9302,25 @@ impl App {
                                 .is_some_and(|waking| waking.playing_on.as_deref() != Some(device))
                         {
                             self.stop_waking_for(device);
+                        }
+                        // Confirmation of the requested destination is useful
+                        // even while the hold suppresses unsolicited takeovers.
+                        if let Some(waking) = &self.waking_device
+                            && seq > waking.after_poll
+                            && waking.retry_at.is_some()
+                            && self.soloist_device_id.as_ref() == Some(&waking.id)
+                            && self.transferring_to.as_ref() == Some(&waking.id)
+                            && waking.error.status().is_some_and(|s| s >= 500)
+                            && state.as_ref().is_some_and(|s| {
+                                s.device.as_ref().and_then(|d| d.id.as_ref()) == Some(&waking.id)
+                                    && s.is_playing == waking.play
+                            })
+                        {
+                            self.selected_device = Some(waking.id.clone());
+                            self.waking_device = None;
+                            self.transferring_to = None;
+                            self.switch_retry = None;
+                            self.show_devices = false;
                         }
                         if self.takeover_after_poll.is_none_or(|before| seq > before) {
                             self.check_takeover(state.as_ref());
@@ -13704,7 +13733,8 @@ impl App {
     /// Spotify refuses a switch to a device it lists but cannot reach yet,
     /// an Echo that went quiet, with 404. As for a refused play, its device
     /// list decides: a device still listed is tried again until it wakes,
-    /// one gone from the list is reported. Any other error is reported now.
+    /// one gone from the list is reported. Soloist may also be starting up
+    /// or answering with a transient server error.
     fn switch_refused(&mut self, device_id: String, error: crate::api::ApiError) {
         let now = Instant::now();
         let waking = self
@@ -13712,9 +13742,16 @@ impl App {
             .take()
             .filter(|waking| waking.id == device_id);
         let since = waking.as_ref().map_or(now, |waking| waking.since);
+        // Outside the start-up window retry a transient Soloist failure once.
+        // Reuse the cancellable wake timer and check for a successful move first.
+        let recheck = waking.is_none()
+            && self.soloist_device_id.as_ref() == Some(&device_id)
+            && matches!(error.status(), Some(500 | 502 | 503 | 504));
         let play = match self.switch_retry {
             Some(play)
-                if (error.status() == Some(404) || self.soloist_coming_up(&device_id, &error))
+                if (recheck
+                    || error.status() == Some(404)
+                    || self.soloist_coming_up(&device_id, &error))
                     && now.duration_since(since) < DEVICE_WAKE_TIMEOUT =>
             {
                 play
@@ -13724,10 +13761,14 @@ impl App {
                 return;
             }
         };
+        if recheck {
+            self.poll_remote_soon();
+        }
         self.waking_device = Some(WakingDevice {
             id: device_id,
             play,
             since,
+            after_poll: self.remote_poll_seq,
             retry_at: Some(now + DEVICE_WAKE_RETRY),
             missing: waking.as_ref().map_or(0, |waking| waking.missing),
             playing_on: match waking {
@@ -13766,8 +13807,22 @@ impl App {
 
     fn switch_failed(&mut self, error: &crate::api::ApiError) {
         self.waking_device = None;
-        // The answer to a try still on its way must not start over.
-        self.transferring_to = None;
+        self.switch_retry = None;
+        self.soloist_handback = false;
+        let rejected = self.transferring_to.take();
+        // Undo only the optimistic selection belonging to this request.
+        // A newer choice must survive a late error from another device.
+        if rejected.is_some() && self.selected_device == rejected {
+            self.selected_device = self
+                .remote_fresh()
+                .and_then(|r| r.state.device.as_ref()?.id.clone())
+                .or_else(|| self.devices.iter().find(|d| d.is_active)?.id.clone())
+                .filter(|id| Some(id) != rejected.as_ref());
+            self.takeover_origin.clone_from(&self.selected_device);
+            self.transfer_started = None;
+            self.deferred_takeover = None;
+            self.poll_remote_soon();
+        }
         self.toast_error(
             // Translators: {error} is an error message.
             gettext(self.locale, "Couldn't switch device: {error}")
@@ -14506,7 +14561,12 @@ impl App {
             .album_pages
             .values()
             .flat_map(|page| &page.tracks.items)
-            .chain(self.library.liked.loaded().map(|saved| &saved.track))
+            .chain(
+                self.library
+                    .liked
+                    .loaded()
+                    .map(|saved| saved.track.as_ref()),
+            )
             .chain(
                 self.search
                     .results
@@ -17393,9 +17453,17 @@ impl App {
         #[cfg(target_os = "macos")]
         self.handle_dock_menu();
         self.tick(ctx);
-        self.note_listening();
+        let live = self.note_listening();
+        let reuse_live =
+            self.actions.is_empty() && self.intent_track.is_none() && self.frame_now.is_none();
         self.apply_actions(ctx);
-        let current = self.now_playing();
+        // History uses the real track before commands. In an unchanged pass
+        // the title, controls and timer can consume that same allocation.
+        let current = if reuse_live {
+            live.or_else(|| self.resume_preview())
+        } else {
+            self.now_playing()
+        };
         self.sync_window_title(ctx, current.as_ref());
         self.remember_geometry(ctx);
         // Include the initial window bounds in the signed-out reset. Later
@@ -17832,8 +17900,14 @@ impl App {
     /// Records a track after enough active listening time.
     ///
     /// Paused time and seeking do not count. Each track is recorded once.
-    fn note_listening(&mut self) {
-        let Some(now) = self.now_playing_live() else {
+    fn note_listening(&mut self) -> Option<NowPlaying> {
+        let live = self.now_playing_live();
+        self.note_listening_for(live.as_ref());
+        live
+    }
+
+    fn note_listening_for(&mut self, live: Option<&NowPlaying>) {
+        let Some(now) = live else {
             self.listening = None;
             return;
         };
@@ -17871,7 +17945,7 @@ impl App {
         }
         listening.recorded = true;
         self.plays
-            .record(crate::history::played_track(&now), jiff::Timestamp::now());
+            .record(crate::history::played_track(now), jiff::Timestamp::now());
         self.plays.save(&self.files, &self.dirs.history_file());
         self.rebuild_recents();
     }
@@ -18411,7 +18485,7 @@ impl App {
                     .liked
                     .loaded()
                     .find(|item| item.track.uri == uri)
-                    .map(|item| item.track.clone())
+                    .map(|item| (*item.track).clone())
             })
             .or_else(|| {
                 self.now_playing_item().and_then(|item| match item {
@@ -25648,7 +25722,7 @@ mod tests {
     #[test]
     fn a_playing_song_keeps_its_pause_control_while_a_play_is_queued() {
         let mut app = headless_app();
-        app.frame_now = Some(NowPlaying {
+        app.frame_now = Some(Arc::new(NowPlaying {
             local: true,
             device_name: None,
             device_kind: None,
@@ -25673,7 +25747,7 @@ mod tests {
             can_set_volume: true,
             is_episode: false,
             resuming: false,
-        });
+        }));
         app.queued_play = Some(PlayRequest::tracks(vec!["spotify:track:next".into()]));
         app.set_play_pending(vec!["spotify:track:next".into()]);
         let now = app.now_playing().expect("the restored song is showing");
@@ -26452,7 +26526,7 @@ mod tests {
         assert_eq!(play(&mut app, in_progress, Some(600_000)), 600_000);
         assert_eq!(play(&mut app, "spotify:episode:new", None), 0);
 
-        app.frame_now = Some(NowPlaying {
+        app.frame_now = Some(Arc::new(NowPlaying {
             local: true,
             device_name: None,
             device_kind: None,
@@ -26477,7 +26551,7 @@ mod tests {
             can_set_volume: true,
             is_episode: true,
             resuming: false,
-        });
+        }));
         assert_eq!(
             play(&mut app, in_progress, Some(600_000)),
             0,
@@ -31887,11 +31961,11 @@ mod tests {
     fn liked_rows(uris: &[&str]) -> Vec<SavedTrack> {
         uris.iter()
             .map(|uri| SavedTrack {
-                track: Track {
+                track: Arc::new(Track {
                     uri: (*uri).into(),
                     id: uri.strip_prefix("spotify:track:").map(str::to_owned),
                     ..Default::default()
-                },
+                }),
                 ..Default::default()
             })
             .collect()
@@ -32058,11 +32132,11 @@ mod tests {
         ApiPage {
             items: (offset..offset + count)
                 .map(|n| SavedTrack {
-                    track: Track {
+                    track: Arc::new(Track {
                         uri: format!("spotify:track:{n}"),
                         id: Some(n.to_string()),
                         ..Default::default()
-                    },
+                    }),
                     ..Default::default()
                 })
                 .collect(),
@@ -32080,11 +32154,11 @@ mod tests {
             ApiPage {
                 items: (0..loaded)
                     .map(|n| SavedTrack {
-                        track: Track {
+                        track: Arc::new(Track {
                             uri: format!("spotify:track:{n}"),
                             id: Some(n.to_string()),
                             ..Default::default()
-                        },
+                        }),
                         ..Default::default()
                     })
                     .collect(),
@@ -33655,10 +33729,10 @@ mod tests {
             ..Default::default()
         };
         app.library.liked.items.push(SavedTrack {
-            track: Track {
+            track: Arc::new(Track {
                 album: Some(album("liked-album")),
                 ..Default::default()
-            },
+            }),
             ..Default::default()
         });
         app.playlist_pages.insert(
@@ -38661,6 +38735,79 @@ mod tests {
         let waking = app.waking_device.as_mut().expect("a device being woken");
         waking.retry_at = Some(Instant::now());
         app.retry_waking_device(&egui::Context::default());
+    }
+
+    fn refused_soloist_switch(status: u16) -> App {
+        let mut app = headless_app();
+        app.auth = AuthStatus::Connected {
+            username: "alice".into(),
+        };
+        app.local_ready = false;
+        app.soloist_device_id = Some("own".into());
+        app.soloist_bound_at = None;
+        app.remote = Some(RemoteSnapshot {
+            state: PlaybackState {
+                is_playing: true,
+                device: Some(Device {
+                    id: Some("pc".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            received_at: Instant::now(),
+        });
+        app.transfer_remote("own".into(), true);
+        app.backend.take_transfer_requests();
+        app.handle_api(switch_answer(app.transfer_generation, "own", Some(status)));
+        app
+    }
+
+    #[test]
+    fn failed_soloist_switch_restores_the_playing_computer_after_one_retry() {
+        let mut app = refused_soloist_switch(500);
+        assert!(app.toasts.is_empty());
+        retry_now(&mut app);
+        assert_eq!(app.backend.take_transfer_requests().len(), 1);
+        app.handle_api(switch_answer(app.transfer_generation, "own", Some(503)));
+        assert!(app.waking_device.is_none());
+        assert!(app.transferring_to.is_none());
+        assert_eq!(app.selected_device.as_deref(), Some("pc"));
+        assert_eq!(app.target(), Target::Remote(Some("pc".into())));
+        assert_eq!(app.toasts.len(), 1);
+    }
+
+    #[test]
+    fn forbidden_soloist_switch_is_not_retried() {
+        let app = refused_soloist_switch(403);
+        assert!(app.waking_device.is_none());
+        assert_eq!(app.selected_device.as_deref(), Some("pc"));
+        assert_eq!(app.toasts.len(), 1);
+    }
+
+    #[test]
+    fn fresh_poll_confirming_soloist_switch_avoids_a_second_transfer() {
+        let mut app = refused_soloist_switch(502);
+        let report = |seq| ApiResponse::PlaybackState {
+            seq,
+            result: Ok(Some(PlaybackState {
+                is_playing: true,
+                device: Some(Device {
+                    id: Some("own".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })),
+        };
+        app.handle_api(report(app.remote_poll_seq));
+        assert!(app.waking_device.is_some());
+        app.poll_remote(true);
+        assert_eq!(app.takeover_after_poll, Some(app.remote_poll_seq));
+        app.handle_api(report(app.remote_poll_seq));
+        assert!(app.waking_device.is_none());
+        assert!(app.transferring_to.is_none());
+        assert!(app.backend.take_transfer_requests().is_empty());
+        assert!(app.toasts.is_empty());
+        assert_eq!(app.selected_device.as_deref(), Some("own"));
     }
 
     #[test]
@@ -46230,7 +46377,7 @@ mod tests {
                     app.library.liked.items = tracks
                         .iter()
                         .map(|track| crate::api::models::SavedTrack {
-                            track: track.clone(),
+                            track: track.clone().into(),
                             added_at: None,
                         })
                         .collect();
@@ -48590,11 +48737,11 @@ mod tests {
                 is_episode: false,
                 resuming: false,
             };
-            app.frame_now = Some(now.clone());
+            app.frame_now = Some(Arc::new(now.clone()));
 
             app.apply(Action::ActivateReceiver(Box::new(speaker.clone())), &ctx);
             now.playing = at_transfer;
-            app.frame_now = Some(now);
+            app.frame_now = Some(Arc::new(now));
             app.handle_backend_events(vec![Event::ReceiverActivated {
                 name: speaker.name.clone(),
                 result: Ok(()),
@@ -49278,12 +49425,12 @@ mod tests {
             crate::api::models::Page {
                 items: (0..100)
                     .map(|n| SavedTrack {
-                        track: Track {
+                        track: Arc::new(Track {
                             uri: format!("spotify:track:{n}"),
                             id: Some(n.to_string()),
                             name: format!("Song {n}"),
                             ..Default::default()
-                        },
+                        }),
                         ..Default::default()
                     })
                     .collect(),
@@ -49341,12 +49488,12 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         let song = |n: u32| SavedTrack {
-            track: Track {
+            track: Arc::new(Track {
                 uri: format!("spotify:track:{n}"),
                 name: format!("Song {n}"),
                 duration_ms: n + 1,
                 ..Default::default()
-            },
+            }),
             ..Default::default()
         };
         let pages = 6;
@@ -49556,10 +49703,10 @@ mod tests {
 
         let saved = |uri: &str| SavedTrack {
             added_at: None,
-            track: Track {
+            track: Arc::new(Track {
                 uri: uri.into(),
                 ..Default::default()
-            },
+            }),
         };
         let mut app = headless_app();
         app.library.liked.items = vec![saved("spotify:track:stays"), saved("spotify:track:goes")];
@@ -49861,7 +50008,7 @@ mod tests {
             } else {
                 "a2"
             };
-            item.track.artists = vec![ArtistRef {
+            Arc::make_mut(&mut item.track).artists = vec![ArtistRef {
                 id: Some(id.into()),
                 name: id.into(),
                 uri: Some(format!("spotify:artist:{id}")),
@@ -50168,15 +50315,15 @@ mod tests {
         app.library.liked.items = vec![
             SavedTrack {
                 added_at: None,
-                track: first,
+                track: first.into(),
             },
             SavedTrack {
                 added_at: None,
-                track: feat,
+                track: feat.into(),
             },
             SavedTrack {
                 added_at: None,
-                track: other,
+                track: other.into(),
             },
         ];
         app.library.liked.loaded_once = true;

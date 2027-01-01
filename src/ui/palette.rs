@@ -392,7 +392,7 @@ fn local_results<'a>(
         let mut tracks: Vec<&Track> = hits
             .indices
             .iter()
-            .filter_map(|&i| liked.items.get(i).map(|s| &s.track))
+            .filter_map(|&i| liked.items.get(i).map(|s| s.track.as_ref()))
             .collect();
         *songs = Some(hits);
         for track in [&app.home.top_tracks, &app.home.recommendations]
@@ -932,11 +932,11 @@ mod tests {
         let mut app = app("liked-actions");
         app.library.liked.items = (0..10000)
             .map(|i| crate::api::models::SavedTrack {
-                track: Track {
+                track: std::sync::Arc::new(Track {
                     name: format!("needle{i}"),
                     uri: format!("spotify:track:{i}"),
                     ..Default::default()
-                },
+                }),
                 ..Default::default()
             })
             .collect();
@@ -972,7 +972,7 @@ mod tests {
             ),
             Some(Action::PlayUris { .. })
         ));
-        app.library.liked.items[9999].track.name = "renamed".into();
+        std::sync::Arc::make_mut(&mut app.library.liked.items[9999].track).name = "renamed".into();
         app.library.liked.revision += 1;
         assert!(
             matches!(local_results(&app,"needle9999",&mut cache,&mut songs).pick(0,egui::Modifiers::NONE,true),Some(Action::Search(q)) if q=="needle9999")

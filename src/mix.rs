@@ -179,7 +179,7 @@ pub fn request(app: &App) -> Request {
         .liked
         .items
         .iter()
-        .map(|saved| &saved.track)
+        .map(|saved| saved.track.as_ref())
         .collect();
     let mut picked = home.recommendations.get().cloned().unwrap_or_default();
     // Keep discoveries available even if a fresh station cannot be reached.
@@ -1018,7 +1018,7 @@ mod tests {
                 .items
                 .push(crate::api::models::SavedTrack {
                     added_at: None,
-                    track: track(&format!("song{n}"), &format!("artist{n}")),
+                    track: track(&format!("song{n}"), &format!("artist{n}")).into(),
                 });
         }
         let request = super::request(&app);

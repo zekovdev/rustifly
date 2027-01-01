@@ -765,7 +765,9 @@ fn rules(app: &mut App, ui: &mut Ui) -> bool {
             .collect();
         if rule.versions {
             indices = crate::studio::version_rows(
-                indices.into_iter().map(|idx| (idx, &list.items[idx].track)),
+                indices
+                    .into_iter()
+                    .map(|idx| (idx, list.items[idx].track.as_ref())),
             );
         }
         indices.sort_by_cached_key(|&idx| list.items[idx].track.name.to_lowercase());

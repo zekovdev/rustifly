@@ -4005,7 +4005,7 @@ fn album_hero(
 
 pub(super) fn liked_row(saved: &crate::api::models::SavedTrack) -> TableItem {
     (
-        PlayableItem::Track(saved.track.clone()),
+        PlayableItem::Track((*saved.track).clone()),
         saved.added_at.clone(),
         None,
     )
