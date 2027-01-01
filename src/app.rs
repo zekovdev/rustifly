@@ -4362,7 +4362,14 @@ impl App {
                         }
                         self.settings.last_update_result =
                             Some((jiff::Timestamp::now().as_second(), version));
-                        self.mark_settings_dirty();
+                        // A single automatic result is not an edit burst. Queue it
+                        // on the file worker now, without waking the renderer at
+                        // SAVE_SETTLE. Keep any existing edit debounce intact.
+                        if manual || self.settings_dirty {
+                            self.mark_settings_dirty();
+                        } else {
+                            self.save_settings();
+                        }
                     }
                     match result {
                         Ok(Some(notice)) => {
@@ -39856,6 +39863,20 @@ mod tests {
             !app.table_rows.contains_key(&Page::Playlist("pl0".into())),
             "its table-row copy must go with it"
         );
+    }
+
+    #[test]
+    fn automatic_update_status_does_not_schedule_a_frame_to_write_settings() {
+        let mut app = headless_app();
+        for dirty in [false, true] {
+            app.settings_dirty = dirty;
+            app.handle_backend_events(vec![Event::UpdateChecked {
+                manual: false,
+                result: Ok(None),
+            }]);
+            assert!(app.settings.last_update_result.is_some());
+            assert_eq!(app.settings_dirty, dirty);
+        }
     }
 
     #[test]
