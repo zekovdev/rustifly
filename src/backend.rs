@@ -1961,6 +1961,12 @@ impl Backend {
 /// threads and files for as long as the process runs.
 impl Drop for Backend {
     fn drop(&mut self) {
+        // Test profiles are temporary. Let the runtime finish its last
+        // artwork and settings writes before the profile guard removes them,
+        // including during unwinding. Native shutdown remains asynchronous.
+        #[cfg(test)]
+        self.shutdown();
+        #[cfg(not(test))]
         if self.thread.is_some() {
             self.send(Command::Shutdown);
         }

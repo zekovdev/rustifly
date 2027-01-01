@@ -387,6 +387,7 @@ fn covers(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
     }
     let height = ((height + SPACING) / (BUTTON + SPACING)).floor() * (BUTTON + SPACING) - SPACING;
     let tree = super::sidebar::dock_tree(app);
+    let unnamed = gettext(app.locale, "Folder");
     let lists = app
         .library
         .playlists
@@ -412,7 +413,7 @@ fn covers(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                 let folder = tree
                     .as_ref()
                     .filter(|_| index >= 2)
-                    .and_then(|t| t.folder(row));
+                    .and_then(|t| t.folder(row, app, &unnamed));
                 let list = tree.as_ref().and_then(|t| t.playlist(row)).unwrap_or(row);
                 let (title, image, icon) = match index {
                     0 => ("Rustifly DJ", None, Icon::Sparkles),
@@ -512,9 +513,7 @@ fn covers(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                     .on_hover_text(name.as_ref());
             }
         });
-    if tree.is_some() {
-        app.sidebar_rows = tree;
-    }
+    app.dock_rows = tree;
     if let Some(action) = go {
         app.actions.push(action);
     }

@@ -6,10 +6,77 @@ import unittest
 from unittest.mock import patch
 
 import bench
+import compare_release
 import report
 
 
 class FixtureTests(unittest.TestCase):
+    def test_summary_uses_recorded_cpu_count_and_handles_legacy_logs(self):
+        samples = [dict(t=3+i/4, elapsed=.25, width="1920", height="1032",
+                        stable="1", soloist_count="0", tree_cpu=".8", tree_private=2**20,
+                        tree_ws=2**21, tree_cycles_per_s=2_000_000, tree_gpu=0,
+                        creation_us=0) for i in range(5)]
+        frames = [dict(epoch_us=0, issued_us=1000, covers=1, pending="0", renderer="mock")]
+
+        def summarize():
+            with patch.object(compare_release, "rows", side_effect=[frames, samples]):
+                return compare_release.summarize(Path("test"), "playing", 1, 5)
+
+        legacy = summarize()
+        self.assertIsNone(legacy["cpu_system_pct"])
+        self.assertIsNone(legacy["private_ws_mib"])
+        for sample in samples:
+            sample.update(logical_cpus="16", tree_private_ws=2**19)
+        current = summarize()
+        self.assertAlmostEqual(current["cpu_system_pct"], .05)
+        self.assertAlmostEqual(current["private_ws_mib"], .5)
+        samples[0]["logical_cpus"] = "8"
+        with self.assertRaises(ValueError):
+            summarize()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows process counters")
+    def test_recycled_parent_ids_do_not_pull_in_unrelated_process_trees(self):
+        import win_trace
+
+        ps = {1: ("app.exe", 0, 7), 2: ("soloist.exe", 1, 1),
+              3: ("unrelated.exe", 1, 1), 4: ("child.exe", 3, 1),
+              5: ("stale.exe", 2, 1), 6: ("helper.exe", 2, 1)}
+        starts = {1: 20, 2: 30, 3: 10, 5: 25, 6: 30}
+        with patch.object(win_trace, "processes", return_value=ps), patch.object(
+            win_trace, "mem", side_effect=lambda i: (0, 0, 0, 0, starts[i], 0, 0)
+        ):
+            data, solo, threads = win_trace.family(1)
+        self.assertEqual((set(data), solo, threads), ({1, 2, 6}, {2}, 7))
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows process counters")
+    def test_reused_child_pid_does_not_subtract_the_previous_cpu_time(self):
+        import win_trace
+
+        def sample(t, created, cpu):
+            processes = {10: (80, 65, 1, t, 1, 0, 47), 11: (40, 35, 1, cpu, created, 0, 20)}
+            return t, processes, {11}, {}, 2, ("demo", 0, 0), 0
+
+        values = win_trace.interval(10, sample(0, 2, 90), sample(1, 3, 0))
+        self.assertEqual(values["stable"], 0)
+        self.assertEqual(values["tree_cpu"], 100)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows process counters")
+    def test_resident_private_bytes_include_children_and_preserve_missing_data(self):
+        import win_trace
+
+        def sample(t, child_ws):
+            processes = {10: (80, 65, 1, 0, 1, 0, 47), 11: (40, 35, 1, 0, 2, 0, child_ws)}
+            return t, processes, {11}, {}, 2, ("demo", 0, 0), 0
+
+        values = win_trace.interval(10, sample(0, 20), sample(1, 25))
+        self.assertEqual(values["app_private_ws"], 47)
+        self.assertEqual(values["tree_private_ws"], 72)
+        self.assertEqual(values["tree_private"], 120)
+        self.assertEqual(values["tree_ws"], 100)
+        missing = win_trace.interval(10, sample(0, 20), sample(1, None))
+        self.assertIsNone(missing["tree_private_ws"])
+        self.assertEqual(missing["app_private_ws"], 47)
+
     def test_start_phases_include_process_offset_and_outstanding_covers(self):
         frames = [
             dict(begin_us=1000, built_us=2300, issued_us=4000, covers=0, pending=0),

@@ -877,9 +877,59 @@ pub(crate) struct PlaylistRows {
     entries: Vec<Entry>,
 }
 
-/// Keep the same rootlist, collapse state and permission filtering as the full shelf.
-/// The two permanent shortcuts have their own slots in the dock.
-pub(super) fn dock_tree(app: &mut App) -> Option<PlaylistRows> {
+/// Keep only positions. The dock reads the current title and artwork on demand.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TreeRow {
+    Folder(usize),
+    Playlist(usize),
+}
+
+pub(crate) struct DockRows {
+    key: u64,
+    rows: Vec<TreeRow>,
+}
+
+struct DockView<'a>(&'a App);
+
+impl std::hash::Hash for DockView<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        use crate::player::RootlistEntry;
+        let app = self.0;
+        let by_you = app.settings.library_by_you;
+        (
+            &app.collapsed_folders,
+            &app.settings.pinned_contexts,
+            by_you,
+        )
+            .hash(state);
+        if by_you {
+            app.user_id().hash(state);
+        }
+        // Names are borrowed at draw time and never affect the order.
+        app.rootlist.len().hash(state);
+        for row in &app.rootlist {
+            std::mem::discriminant(row).hash(state);
+            match row {
+                RootlistEntry::FolderStart { id, .. } => id.hash(state),
+                RootlistEntry::Playlist(uri) => uri.hash(state),
+                RootlistEntry::FolderEnd => {}
+            }
+        }
+        if let Some(playlists) = app.library.playlists.get() {
+            playlists.len().hash(state);
+            for p in playlists {
+                p.uri.hash(state);
+                if by_you {
+                    p.owner.id.hash(state);
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn dock_tree(app: &mut App) -> Option<DockRows> {
+    app.sidebar_rows = None;
+    let cached = app.dock_rows.take();
     if !app
         .rootlist
         .iter()
@@ -887,35 +937,44 @@ pub(super) fn dock_tree(app: &mut App) -> Option<PlaylistRows> {
     {
         return None;
     }
-    let cached = app.sidebar_rows.take();
-    let view = PlaylistView {
-        app,
-        sort: LibrarySort::Spotify,
-        needle: "",
-    };
-    let key = egui::util::hash(("dock-tree", &view));
-    if let Some(rows) = cached.as_ref()
-        && rows.key == key
-    {
+    let key = egui::util::hash(DockView(app));
+    if cached.as_ref().is_some_and(|rows| rows.key == key) {
         return cached;
     }
-    let mut entries = cached.map(|rows| rows.entries).unwrap_or_default();
-    entries.clear();
-    folder_rows(app, app.user_id().unwrap_or_default(), &mut entries);
-    Some(PlaylistRows { key, entries })
+    let mut rows = cached.map(|cache| cache.rows).unwrap_or_default();
+    rows.clear();
+    visit_folder_rows(app, false, |row, _, _| rows.push(row));
+    Some(DockRows { key, rows })
 }
 
-impl PlaylistRows {
+impl DockRows {
     pub(super) fn len(&self) -> usize {
-        self.entries.len()
+        self.rows.len()
     }
     pub(super) fn playlist(&self, n: usize) -> Option<usize> {
-        self.entries.get(n)?.playlist_index
+        match *self.rows.get(n)? {
+            TreeRow::Playlist(index) => Some(index),
+            TreeRow::Folder(_) => None,
+        }
     }
-    pub(super) fn folder(&self, n: usize) -> Option<(&str, &str, bool)> {
-        let entry = self.entries.get(n)?;
-        let (id, closed, _) = entry.folder.as_ref()?;
-        Some((id, &entry.name, *closed))
+    pub(super) fn folder<'a>(
+        &self,
+        n: usize,
+        app: &'a App,
+        unnamed: &'a str,
+    ) -> Option<(&'a str, &'a str, bool)> {
+        let TreeRow::Folder(index) = *self.rows.get(n)? else {
+            return None;
+        };
+        let crate::player::RootlistEntry::FolderStart { id, name } = app.rootlist.get(index)?
+        else {
+            return None;
+        };
+        Some((
+            id,
+            if name.is_empty() { unnamed } else { name },
+            app.collapsed_folders.contains(id),
+        ))
     }
 }
 
@@ -1028,45 +1087,27 @@ fn playlist_rows(app: &App, sort: LibrarySort, needle: &str, entries: &mut Vec<E
 /// With the By You filter only owned playlists are shown; folders left
 /// empty are hidden and their counts reflect the visible rows.
 fn folder_rows(app: &App, user_id: &str, entries: &mut Vec<Entry>) {
-    use crate::player::RootlistEntry;
     let Some(playlists) = app.library.playlists.get() else {
         return;
     };
-    let by_uri: std::collections::HashMap<&str, (usize, &crate::api::models::Playlist)> = playlists
-        .iter()
-        .enumerate()
-        .map(|(index, playlist)| (playlist.uri.as_str(), (index, playlist)))
-        .collect();
-    let by_you = app.settings.library_by_you;
-    let owner = app.user_id().filter(|id| !id.is_empty());
-    let visible = |playlist: &crate::api::models::Playlist| {
-        !by_you || owner.is_some_and(|id| playlist.owned_by(id))
-    };
-    let mut depth = 0u8;
-    // Rows inside a rolled-up folder stay off the list; the stack knows
-    // how deep the rolled-up one sits.
-    let mut hidden_from: Option<u8> = None;
-    // Folders emptied by the ownership filter are skipped with their whole
-    // subtree; the depth below remembers where the skipped folder started.
-    let mut skipped_from: Option<u8> = None;
-    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for row in &app.rootlist {
+    visit_folder_rows(app, true, |row, depth, count| {
+        let depth = u8::try_from(depth).unwrap_or(u8::MAX);
         match row {
-            RootlistEntry::FolderStart { id, name } => {
-                if skipped_from.is_some() || hidden_from.is_some() {
-                    depth += 1;
-                    continue;
-                }
-                let count = if by_you {
-                    folder_visible_playlists(&app.rootlist, &by_uri, &visible, id)
-                } else {
-                    folder_playlists(&app.rootlist, id)
+            TreeRow::Playlist(index) => {
+                let playlist = &playlists[index];
+                entries.push(playlist_entry(
+                    playlist,
+                    index,
+                    user_id,
+                    app.can_edit_playlist(playlist),
+                    depth,
+                ));
+            }
+            TreeRow::Folder(index) => {
+                let crate::player::RootlistEntry::FolderStart { id, name } = &app.rootlist[index]
+                else {
+                    return;
                 };
-                if by_you && count == 0 {
-                    skipped_from = Some(depth);
-                    depth += 1;
-                    continue;
-                }
                 let collapsed = app.collapsed_folders.contains(id);
                 entries.push(Entry {
                     image: None,
@@ -1089,6 +1130,85 @@ fn folder_rows(app: &App, user_id: &str, entries: &mut Vec<Entry>) {
                     depth,
                     added_at: None,
                 });
+            }
+        }
+    });
+}
+
+/// Count playlist occurrences in all subtrees in one pass, including nested
+/// and partially loaded folders. An unmatched start extends to the end.
+fn folder_counts(
+    rootlist: &[crate::player::RootlistEntry],
+    mut include: impl FnMut(&str) -> bool,
+) -> Vec<usize> {
+    use crate::player::RootlistEntry;
+    let mut counts = vec![0; rootlist.len()];
+    let mut stack = Vec::new();
+    let mut total = 0usize;
+    for (index, row) in rootlist.iter().enumerate() {
+        match row {
+            RootlistEntry::FolderStart { .. } => stack.push((index, total)),
+            RootlistEntry::FolderEnd => {
+                if let Some((start, before)) = stack.pop() {
+                    counts[start] = total - before;
+                }
+            }
+            RootlistEntry::Playlist(uri) => total += usize::from(include(uri)),
+        }
+    }
+    for (start, before) in stack {
+        counts[start] = total - before;
+    }
+    counts
+}
+
+fn visit_folder_rows(app: &App, need_counts: bool, mut emit: impl FnMut(TreeRow, usize, usize)) {
+    use crate::player::RootlistEntry;
+    let Some(playlists) = app.library.playlists.get() else {
+        return;
+    };
+    let by_uri: std::collections::HashMap<&str, (usize, &crate::api::models::Playlist)> = playlists
+        .iter()
+        .enumerate()
+        .map(|(index, playlist)| (playlist.uri.as_str(), (index, playlist)))
+        .collect();
+    let by_you = app.settings.library_by_you;
+    let owner = app.user_id().filter(|id| !id.is_empty());
+    let visible = |playlist: &crate::api::models::Playlist| {
+        !by_you || owner.is_some_and(|id| playlist.owned_by(id))
+    };
+    let counts = if by_you {
+        folder_counts(&app.rootlist, |uri| {
+            by_uri.get(uri).is_some_and(|(_, p)| visible(p))
+        })
+    } else if need_counts {
+        folder_counts(&app.rootlist, |_| true)
+    } else {
+        Vec::new()
+    };
+    let mut depth = 0usize;
+    // Rows inside a rolled-up folder stay off the list; the stack knows
+    // how deep the rolled-up one sits.
+    let mut hidden_from: Option<usize> = None;
+    // Folders emptied by the ownership filter are skipped with their whole
+    // subtree; the depth below remembers where the skipped folder started.
+    let mut skipped_from: Option<usize> = None;
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for (root_index, row) in app.rootlist.iter().enumerate() {
+        match row {
+            RootlistEntry::FolderStart { id, .. } => {
+                if skipped_from.is_some() || hidden_from.is_some() {
+                    depth += 1;
+                    continue;
+                }
+                let count = counts.get(root_index).copied().unwrap_or_default();
+                if by_you && count == 0 {
+                    skipped_from = Some(depth);
+                    depth += 1;
+                    continue;
+                }
+                let collapsed = app.collapsed_folders.contains(id);
+                emit(TreeRow::Folder(root_index), depth, count);
                 if collapsed {
                     hidden_from = Some(depth);
                 }
@@ -1119,13 +1239,7 @@ fn folder_rows(app: &App, user_id: &str, entries: &mut Vec<Entry>) {
                 if hidden_from.is_some() && !app.settings.pinned_contexts.contains(uri) {
                     continue;
                 }
-                entries.push(playlist_entry(
-                    playlist,
-                    *index,
-                    user_id,
-                    app.can_edit_playlist(playlist),
-                    depth,
-                ));
+                emit(TreeRow::Playlist(*index), depth, 0);
             }
         }
     }
@@ -1136,86 +1250,9 @@ fn folder_rows(app: &App, user_id: &str, entries: &mut Vec<Entry>) {
             continue;
         }
         if !seen.contains(playlist.uri.as_str()) {
-            entries.push(playlist_entry(
-                playlist,
-                index,
-                user_id,
-                app.can_edit_playlist(playlist),
-                0,
-            ));
+            emit(TreeRow::Playlist(index), 0, 0);
         }
     }
-}
-
-/// How many playlists a folder holds that pass the ownership filter,
-/// nested ones included. Counts occurrences like `folder_playlists`.
-fn folder_visible_playlists(
-    rootlist: &[crate::player::RootlistEntry],
-    by_uri: &std::collections::HashMap<&str, (usize, &crate::api::models::Playlist)>,
-    visible: &impl Fn(&crate::api::models::Playlist) -> bool,
-    id: &str,
-) -> usize {
-    use crate::player::RootlistEntry;
-    let mut counting = false;
-    let mut depth = 0usize;
-    let mut count = 0;
-    for row in rootlist {
-        match row {
-            RootlistEntry::FolderStart { id: this, .. } => {
-                if counting {
-                    depth += 1;
-                } else if this == id {
-                    counting = true;
-                    depth = 1;
-                }
-            }
-            RootlistEntry::FolderEnd if counting => {
-                depth -= 1;
-                if depth == 0 {
-                    return count;
-                }
-            }
-            RootlistEntry::Playlist(uri)
-                if counting
-                    && by_uri
-                        .get(uri.as_str())
-                        .is_some_and(|(_, playlist)| visible(playlist)) =>
-            {
-                count += 1;
-            }
-            _ => {}
-        }
-    }
-    count
-}
-
-/// How many playlists a folder holds, nested ones included.
-fn folder_playlists(rootlist: &[crate::player::RootlistEntry], id: &str) -> usize {
-    use crate::player::RootlistEntry;
-    let mut counting = false;
-    let mut depth = 0usize;
-    let mut count = 0;
-    for row in rootlist {
-        match row {
-            RootlistEntry::FolderStart { id: this, .. } => {
-                if counting {
-                    depth += 1;
-                } else if this == id {
-                    counting = true;
-                    depth = 1;
-                }
-            }
-            RootlistEntry::FolderEnd if counting => {
-                depth -= 1;
-                if depth == 0 {
-                    return count;
-                }
-            }
-            RootlistEntry::Playlist(_) if counting => count += 1,
-            _ => {}
-        }
-    }
-    count
 }
 
 /// The artwork widths a row and a grid card ask for on this display.
@@ -1466,6 +1503,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
 
     let needle = app.library.filter.trim().to_lowercase();
     let mut entries: Vec<Entry> = Vec::new();
+    app.dock_rows = None;
     let mut playlist_key = None;
     let art = EntryArt::of(app);
     let mut loading = false;
@@ -3172,6 +3210,77 @@ mod ordering_tests {
             LibrarySort::Local,
             "recreating a saved arrangement still leaves the automatic sort"
         );
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn folder_totals_count_nested_occurrences_and_partial_subtrees() {
+        use crate::player::RootlistEntry::{FolderEnd, FolderStart, Playlist};
+        let folder = |id: &str| FolderStart {
+            id: id.into(),
+            name: String::new(),
+        };
+        let tree = [
+            FolderEnd,
+            folder("parent"),
+            Playlist(uri("a")),
+            folder("child"),
+            Playlist(uri("a")),
+            Playlist(uri("b")),
+            FolderEnd,
+            Playlist(uri("missing")),
+        ];
+        let totals = folder_counts(&tree, |_| true);
+        assert_eq!((totals[1], totals[3]), (4, 2));
+        let owned = folder_counts(&tree, |value| value == uri("a"));
+        assert_eq!((owned[1], owned[3]), (2, 1));
+    }
+
+    #[test]
+    fn compact_tree_uses_live_labels_and_tracks_filter_pin_and_order_changes() {
+        use crate::player::RootlistEntry::{FolderEnd, FolderStart, Playlist};
+        use TreeRow::{Folder, Playlist as List};
+        let mut app = ownership_app("compact-tree");
+        app.rootlist = vec![
+            FolderStart {
+                id: "outer".into(),
+                name: String::new(),
+            },
+            Playlist(uri("a")),
+            Playlist(uri("b")),
+            FolderEnd,
+            Playlist(uri("d")),
+        ];
+        let rows = dock_tree(&mut app).unwrap();
+        assert_eq!(rows.rows, [Folder(0), List(0), List(1), List(3), List(2)]);
+        assert_eq!(
+            rows.folder(0, &app, "Folder"),
+            Some(("outer", "Folder", false))
+        );
+        app.dock_rows = Some(rows);
+        if let FolderStart { name, .. } = &mut app.rootlist[0] {
+            *name = "New name".into();
+        }
+        let rows = dock_tree(&mut app).unwrap();
+        assert_eq!(
+            rows.folder(0, &app, "Folder"),
+            Some(("outer", "New name", false))
+        );
+        app.dock_rows = Some(rows);
+        app.collapsed_folders = vec!["outer".into()];
+        app.settings.pinned_contexts = vec![uri("b")];
+        let rows = dock_tree(&mut app).unwrap();
+        assert_eq!(rows.rows, [Folder(0), List(1), List(3), List(2)]);
+        app.dock_rows = Some(rows);
+        app.settings.library_by_you = true;
+        let rows = dock_tree(&mut app).unwrap();
+        assert_eq!(rows.rows, [Folder(0), List(2)]);
+        app.dock_rows = Some(rows);
+        let lists = app.library.playlists.get_mut().unwrap();
+        lists[0].owner.id = None;
+        lists.swap(2, 3);
+        let rows = dock_tree(&mut app).unwrap();
+        assert_eq!(rows.rows, [List(3)]);
         app.backend.shutdown();
     }
 

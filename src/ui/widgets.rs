@@ -401,8 +401,9 @@ pub(super) fn cover_copy(
         art.touch(url);
     }
     let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
+    let mut key = [0; 160];
     let scaled = (url.starts_with("https://") || url.starts_with("http://"))
-        .then(|| crate::images::scaled_uri(url, cover_copy_pixels(ui, rect)));
+        .then(|| crate::images::texture_key(url, cover_copy_pixels(ui, rect), &mut key));
     let uri = scaled.as_deref().unwrap_or(url);
     // Resolve the URI with exactly the Image widget's sizing rule. No
     // transient image object or owned copy of the URI on every frame.

@@ -1531,90 +1531,6 @@ fn top_artists(app: &mut App, ui: &mut egui::Ui) {
     );
 }
 
-fn track_list(
-    app: &mut App,
-    ui: &mut egui::Ui,
-    title: &str,
-    tracks: Loadable<Vec<crate::api::models::Track>>,
-    limit: usize,
-    title_page: Option<Page>,
-    more_label: Option<&str>,
-) {
-    let palette = app.palette;
-    let tracks = match tracks {
-        Loadable::Loaded(tracks) => tracks,
-        Loadable::Loading | Loadable::NotLoaded => {
-            if let Some(page) = title_page {
-                if theme::link(ui, title, theme::bold(20.0), palette.text).clicked() {
-                    app.actions.push(Action::Open(page));
-                }
-            } else {
-                theme::section_title(ui, &palette, title);
-            }
-            widgets::skeleton_rows(ui, &palette, app.locale, 4);
-            ui.add_space(12.0);
-            return;
-        }
-        Loadable::Failed(message) => {
-            theme::section_title(ui, &palette, title);
-            widgets::error_row(ui, app, &message, Some(title_page.unwrap_or(Page::Home)));
-            ui.add_space(12.0);
-            return;
-        }
-    };
-    if tracks.is_empty() {
-        return;
-    }
-    if let Some(page) = title_page {
-        if theme::link(ui, title, theme::bold(20.0), palette.text).clicked() {
-            app.actions.push(Action::Open(page));
-        }
-    } else {
-        theme::section_title(ui, &palette, title);
-    }
-    ui.add_space(4.0);
-    let uris: Arc<[String]> = tracks
-        .iter()
-        .map(|track| track.uri.clone())
-        .collect::<Vec<_>>()
-        .into();
-    let context = RowContext::Uris(Arc::clone(&uris));
-    for (index, track) in tracks.into_iter().take(limit).enumerate() {
-        let item = PlayableItem::Track(track);
-        widgets::track_row(
-            ui,
-            app,
-            TrackRow {
-                index,
-                number: None,
-                item: &item,
-                context: &context,
-                show_cover: !app.settings.tracklist_compact,
-                show_album: true,
-                added_at: None,
-                added_by: None,
-                added_by_id: None,
-                show_added_by: false,
-                show_plays: false,
-                compact: false,
-                thin: app.settings.tracklist_compact,
-                shift: 0.0,
-                picked: false,
-                picked_songs: &[],
-                picked_positions: &[],
-                position: None,
-            },
-        );
-    }
-    if let Some(label) = more_label
-        && uris.len() > limit
-        && theme::link(ui, label, theme::semibold(14.0), palette.secondary).clicked()
-    {
-        app.actions.push(Action::Open(Page::TopSongs));
-    }
-    ui.add_space(16.0);
-}
-
 fn top_tracks(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let title = gettext(app.locale, "Your top songs");
@@ -1696,9 +1612,72 @@ fn top_tracks(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn recommendations(app: &mut App, ui: &mut egui::Ui) {
-    let tracks = app.home.recommendations.clone();
     let title = gettext(app.locale, "Recommended for you");
-    track_list(app, ui, &title, tracks, 20, None, None);
+    let palette = app.palette;
+    let tracks = match &app.home.recommendations {
+        Loadable::Loaded(tracks) if tracks.is_empty() => return,
+        Loadable::Loaded(tracks) => tracks,
+        Loadable::Loading | Loadable::NotLoaded => {
+            theme::section_title(ui, &palette, &title);
+            widgets::skeleton_rows(ui, &palette, app.locale, 4);
+            ui.add_space(12.0);
+            return;
+        }
+        Loadable::Failed(message) => {
+            let message = message.clone();
+            theme::section_title(ui, &palette, &title);
+            widgets::error_row(ui, app, &message, Some(Page::Home));
+            ui.add_space(12.0);
+            return;
+        }
+    };
+    theme::section_title(ui, &palette, &title);
+    ui.add_space(4.0);
+    let uris: Arc<[String]> = tracks
+        .iter()
+        .map(|track| track.uri.clone())
+        .collect::<Vec<_>>()
+        .into();
+    // Playback includes every recommendation. Only the displayed preview
+    // needs owned metadata while the row borrows the rest of the app.
+    let preview = uris.len().min(20);
+    let context = RowContext::Uris(uris);
+    for index in 0..preview {
+        let Some(track) = app
+            .home
+            .recommendations
+            .get()
+            .and_then(|list| list.get(index))
+        else {
+            break;
+        };
+        let item = PlayableItem::Track(track.clone());
+        widgets::track_row(
+            ui,
+            app,
+            TrackRow {
+                index,
+                number: None,
+                item: &item,
+                context: &context,
+                show_cover: !app.settings.tracklist_compact,
+                show_album: true,
+                added_at: None,
+                added_by: None,
+                added_by_id: None,
+                show_added_by: false,
+                show_plays: false,
+                compact: false,
+                thin: app.settings.tracklist_compact,
+                shift: 0.0,
+                picked: false,
+                picked_songs: &[],
+                picked_positions: &[],
+                position: None,
+            },
+        );
+    }
+    ui.add_space(16.0);
 }
 
 #[cfg(test)]

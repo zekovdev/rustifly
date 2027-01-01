@@ -746,6 +746,13 @@ impl AccessibilityPace {
         // The pass now running collects a tree when the last decision asked
         // for one; the tree carries this frame's time.
         let current = self.next_collects;
+        // A catch-up frame after a long rest is not a new scrolling burst.
+        // Disabling collection on that frame would force another catch-up
+        // after *every* subsequent clock tick, even on a stationary page.
+        let settled = self.last == AccessibilityStep::CollectAndRepaint
+            && self
+                .tree_at
+                .is_some_and(|tree| now - tree >= 2.0 * ACCESSIBILITY_PACE);
         if current {
             self.tree_at = Some(now);
         }
@@ -754,7 +761,7 @@ impl AccessibilityPace {
         let gap = self.painted_at.map_or(f64::INFINITY, |last| now - last);
         let burst = (0.0..ACCESSIBILITY_FAST).contains(&gap);
         self.painted_at = Some(now);
-        if !burst {
+        if !burst || settled {
             self.next_collects = true;
             return if current {
                 AccessibilityStep::Collect
@@ -1133,6 +1140,7 @@ pub struct App {
     /// Built table rows, keyed by page. Capped; dropped on reset and eviction.
     pub table_rows: HashMap<Page, TableRowsCache>,
     pub(crate) sidebar_rows: Option<crate::ui::sidebar::PlaylistRows>,
+    pub(crate) dock_rows: Option<crate::ui::sidebar::DockRows>,
     page_used: HashMap<Page, Instant>,
     track_used: HashMap<String, Instant>,
 
@@ -2090,6 +2098,7 @@ impl App {
             confirmed_ep_albums: HashSet::new(),
             table_rows: HashMap::new(),
             sidebar_rows: None,
+            dock_rows: None,
             page_used: HashMap::new(),
             track_used: HashMap::new(),
             history: vec![first_page],
@@ -5181,6 +5190,7 @@ impl App {
         self.search.error = None;
         self.table_rows.clear();
         self.sidebar_rows = None;
+        self.dock_rows = None;
         self.page_used.clear();
         self.track_used.clear();
         self.copied_songs.clear();
@@ -17306,7 +17316,6 @@ impl App {
         self.apply_actions(ctx);
         let current = self.now_playing();
         self.sync_window_title(ctx, current.as_ref());
-        self.sync_media_controls(ctx, current);
         self.remember_geometry(ctx);
         // Include the initial window bounds in the signed-out reset. Later
         // moves and edits still use the normal save delay.
@@ -17324,7 +17333,10 @@ impl App {
         self.sync_dock_icon(ctx);
         let close_requested = ctx.input(|input| input.viewport().close_requested());
         self.note_close_request(close_requested, self.hides_to_tray());
-        self.schedule_next_pass(ctx);
+        // Share the post-action snapshot. Reconstructing it for the timer
+        // also copies all artist names, links and artwork on every frame.
+        self.schedule_next_pass(ctx, current.as_ref());
+        self.sync_media_controls(ctx, current);
     }
 
     /// Closing the window keeps the process running in the tray when the
@@ -17552,8 +17564,8 @@ impl App {
     /// This runs with the logic, not the drawing: eframe skips drawing a
     /// hidden, minimised or occluded window but still runs its logic, so
     /// a hidden window keeps polling and keeps media controls current.
-    fn schedule_next_pass(&self, ctx: &egui::Context) {
-        if let Some(due) = self.next_pass() {
+    fn schedule_next_pass(&self, ctx: &egui::Context, current: Option<&NowPlaying>) {
+        if let Some(due) = self.next_pass_for(current) {
             ctx.request_repaint_after(due);
         }
     }
@@ -17601,11 +17613,15 @@ impl App {
             && self.soloist_status_at.elapsed() < SOLOIST_PAIRING_GRACE
     }
 
+    #[cfg(test)]
+    fn next_pass(&self) -> Option<Duration> {
+        self.next_pass_for(self.reading_now().as_deref())
+    }
+
     /// The soonest that playback, a pending play or polling needs the logic
     /// to run again, if any of them does.
-    fn next_pass(&self) -> Option<Duration> {
-        let current = self.reading_now();
-        let playing = current.as_deref().filter(|now| now.playing).map(|now| {
+    fn next_pass_for(&self, current: Option<&NowPlaying>) -> Option<Duration> {
+        let playing = current.filter(|now| now.playing).map(|now| {
             if now.loading || now.position_ms >= now.duration_ms {
                 playing_pass(0)
             } else {
@@ -17798,15 +17814,30 @@ impl App {
 
     /// Keeps the current track in the window and taskbar title (#94).
     fn sync_window_title(&mut self, ctx: &egui::Context, current: Option<&NowPlaying>) {
-        let title = match current.filter(|now| now.playing) {
-            Some(now) if now.subtitle.is_empty() => format!("{} - Rustifly", now.title),
-            Some(now) => format!("{} - {}", now.subtitle, now.title),
-            None => "Rustifly".to_string(),
-        };
-        if title != self.window_title {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
-            self.window_title = title;
+        if let Some(now) = current.filter(|now| now.playing) {
+            let (left, right) = if now.subtitle.is_empty() {
+                (now.title.as_str(), "Rustifly")
+            } else {
+                (now.subtitle.as_str(), now.title.as_str())
+            };
+            if self
+                .window_title
+                .strip_prefix(left)
+                .and_then(|tail| tail.strip_prefix(" - "))
+                == Some(right)
+            {
+                return;
+            }
+            self.window_title.clear();
+            self.window_title.push_str(left);
+            self.window_title.push_str(" - ");
+            self.window_title.push_str(right);
+        } else if self.window_title != "Rustifly" {
+            "Rustifly".clone_into(&mut self.window_title);
+        } else {
+            return;
         }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title.clone()));
     }
 
     pub fn frame_ui(&mut self, ui: &mut egui::Ui) {
@@ -50477,6 +50508,27 @@ mod tests {
             draw(&mut app, vec![press(egui::PointerButton::Primary, false)]);
             app.backend.shutdown();
         }
+    }
+
+    #[test]
+    fn accessibility_settles_without_doubling_playback_ticks() {
+        use super::{AccessibilityPace, AccessibilityStep};
+        let mut pace = AccessibilityPace::default();
+        assert_eq!(pace.step(0.0), AccessibilityStep::Collect);
+        assert_eq!(pace.step(0.004), AccessibilityStep::SkipQuiet);
+        // The first slow tick needs to deliver the skipped tree.
+        assert_eq!(pace.step(0.5), AccessibilityStep::CollectAndRepaint);
+        assert!(pace.next_collects);
+        assert_eq!(pace.step(0.502), AccessibilityStep::Collect);
+        assert_eq!(pace.step(0.502), AccessibilityStep::Collect);
+        // Every later tick carries its own fresh tree with no extra wake.
+        for i in 2..20 {
+            assert!(pace.next_collects);
+            assert_eq!(pace.step(f64::from(i) * 0.5), AccessibilityStep::Collect);
+        }
+        // New input still enters the regular fast-scroll schedule.
+        assert_eq!(pace.step(9.504), AccessibilityStep::SkipQuiet);
+        assert!(matches!(pace.step(9.508), AccessibilityStep::Skip(_)));
     }
 
     #[test]

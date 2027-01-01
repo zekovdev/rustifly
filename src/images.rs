@@ -91,6 +91,25 @@ pub fn scaled_uri(url: &str, pixels: u32) -> String {
 
 const SCALED: &str = "#rustifly-px=";
 
+/// Texture lookup only borrows its key. Keep common URLs on the stack
+/// and retain the complete original URI for sources of any length.
+pub(crate) fn texture_key<'a>(
+    url: &str,
+    pixels: u32,
+    buffer: &'a mut [u8],
+) -> std::borrow::Cow<'a, str> {
+    use std::io::Write;
+    let size = buffer.len();
+    let mut remaining = &mut *buffer;
+    if write!(remaining, "{url}{SCALED}{pixels}").is_ok() {
+        let used = size - remaining.len();
+        if let Ok(key) = std::str::from_utf8(&buffer[..used]) {
+            return std::borrow::Cow::Borrowed(key);
+        }
+    }
+    std::borrow::Cow::Owned(scaled_uri(url, pixels))
+}
+
 /// The artwork URL and pixel size in a [`scaled_uri`].
 fn parse_scaled(uri: &str) -> Option<(&str, u32)> {
     let (url, pixels) = uri.rsplit_once(SCALED)?;
@@ -3084,6 +3103,21 @@ mod tests {
         );
         loader.forget_all();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn borrowed_texture_keys_match_owned_keys_even_at_capacity() {
+        for pixels in [1, 32, 640, u32::MAX] {
+            let url = "https://i.scdn.co/image/á漢字";
+            let expected = scaled_uri(url, pixels);
+            let mut buffer = vec![0; expected.len()];
+            let key = texture_key(url, pixels, &mut buffer);
+            assert!(matches!(key, std::borrow::Cow::Borrowed(_)));
+            assert_eq!(key, expected);
+            let fallback = texture_key(url, pixels, &mut buffer[1..]);
+            assert!(matches!(fallback, std::borrow::Cow::Owned(_)));
+            assert_eq!(fallback, expected);
+        }
     }
 
     #[test]

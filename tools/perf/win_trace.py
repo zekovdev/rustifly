@@ -4,6 +4,7 @@ Run with Python 3.12 and pywin32. Outputs are measurement data, never scratch fi
 import argparse
 import csv
 import ctypes as ct
+import os
 import time
 from ctypes import wintypes as w
 from pathlib import Path
@@ -93,6 +94,7 @@ def audio(device_index=None):
 
 
 k = ct.windll.kernel32
+LOGICAL_CPUS = os.cpu_count()
 k.CreateToolhelp32Snapshot.restype = P
 k.OpenProcess.restype = P
 
@@ -130,13 +132,21 @@ def family(pid):
     ps = processes()
     if pid not in ps:
         raise ProcessLookupError(pid)
-    ids = {pid}
-    while True:
-        extra = {i for i, (_, par, _) in ps.items() if par in ids} - ids
-        if not extra:
-            break
-        ids |= extra
-    return (ids, {i for i in ids if ps[i][0] == 'soloist.exe'}, ps[pid][2])
+    # Toolhelp retains the original parent PID after a parent exits. Windows
+    # may already have reused that number for a new probe. Check every edge,
+    # not just the root, before admitting any descendant or its GPU counters.
+    data = {pid: mem(pid)}
+    pending = [pid]
+    while pending:
+        parent = pending.pop()
+        for child, (_, par, _) in ps.items():
+            if par != parent or child in data:
+                continue
+            child_info = mem(child)
+            if child_info[4] >= data[parent][4]:
+                data[child] = child_info
+                pending.append(child)
+    return data, {i for i in data if ps[i][0] == 'soloist.exe'}, ps[pid][2]
 
 
 def mem(pid):
@@ -156,8 +166,11 @@ def mem(pid):
         cycles = ct.c_ulonglong()
         if not k.QueryProcessCycleTime(h, ref(cycles)):
             raise ct.WinError()
+        # PROCESS_MEMORY_COUNTERS_EX2: PrivateUsage is commit, not the
+        # private resident RAM shown by Task Manager. Keep both. Older
+        # Windows versions can leave the extended fields unpopulated.
         return (m.commit, m.working, m.faults, (kern.value + user.value) / 10000000.0,
-                begin.value, cycles.value)
+                begin.value, cycles.value, m.private if m.private or not m.working else None)
     finally:
         k.CloseHandle(h)
 
@@ -192,10 +205,10 @@ class GPU:
 
 
 def sample(pid, gpu, live):
-    ids, soloists, threads = family(pid)
     raw = gpu.count()
     ts = time.perf_counter()
-    data = {i: mem(i) for i in ids}
+    data, soloists, threads = family(pid)
+    ids = data.keys()
     engines = {s: v for s, v in raw.items() if s.startswith('pid_') and int(s.split('_')[1]) in ids}
     peak = -1
     if live:
@@ -212,19 +225,24 @@ def interval(pid, a, b):
     dt = ts - a[0]
     if pid not in a[1] or d[pid][4] != a[1][pid][4]:
         raise ProcessLookupError(pid)
+    continuing = {i for i in d if i in a[1] and d[i][4] == a[1][i][4]}
     r = dict(elapsed=dt, state=state, width=x, height=y, peak=level, threads=threads,
-             soloist_count=len(s), stable=int(a[1].keys() == d.keys() and state == a[5][0]))
+             logical_cpus=LOGICAL_CPUS,
+             soloist_count=len(s), stable=int(a[1].keys() == continuing == d.keys() and state == a[5][0]))
     for label, group in [('app', {pid}), ('solo', s), ('pair', {pid} | s), ('tree', set(d))]:
         for key, idx in [('private', 0), ('ws', 1)]:
             r[label + '_' + key] = sum(d[i][idx] for i in group)
+        r[label + '_private_ws'] = (sum(d[i][6] for i in group)
+                                    if all(d[i][6] is not None for i in group) else None)
         for key, idx, scale in [('faults', 2, 1), ('cpu', 3, 100), ('cycles_per_s', 5, 1)]:
-            diff = sum(d[i][idx] - a[1][i][idx] for i in group if i in a[1])
+            diff = sum(d[i][idx] - a[1][i][idx] for i in group if i in continuing)
             r[label + '_' + key] = diff * scale / dt
         # PDH running times use 100 ns units. Add activity on the same
         # adapter and engine, then report the busiest engine per group.
         sums = {}
+        stable_group = continuing & group
         for key, v in eng.items():
-            if key in a[3] and int(key.split('_')[1]) in group:
+            if key in a[3] and int(key.split('_')[1]) in stable_group:
                 engine = key.split('_', 2)[2]
                 sums[engine] = sums.get(engine, 0) + max(0, v - a[3][key])
         r[label + '_gpu'] = max(sums.values()) / 100000.0 / dt if sums else None
