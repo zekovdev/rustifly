@@ -409,6 +409,8 @@ main fields are:
 | `queue_width` | `360` | Preferred width of the queue panel |
 | `eq_on` | `true` | New profiles start in Studio with Rustifly Signature. Older files without this field keep the equalizer off. |
 | `eq_headroom` | `true` | Leave room for boosts in the equalizer |
+| `audio_engine` | Studio | The sound mode and its curves. `tune` inside it holds the Rustifly Tune page: `on`, ten `filters`, `bass`, `voice`, `treble`, and the spatial audio and Smart Volume settings |
+| `tune_slots` | nine empty | The favourites of the Rustifly Tune page |
 | `corrections` | `{}` | Output-specific equalizer corrections |
 | `exclusive_output` | `false` | Request exclusive output on supported devices |
 | `eq_preamp_db` | `0` | The preamp, in decibels, -12 to 12 |
@@ -430,6 +432,18 @@ main fields are:
 | `proxy_host` | none | Host of a manual HTTP or SOCKS5 proxy. Ignored when the mode is `off` or `system` |
 | `proxy_port` | none | Port of a manual HTTP or SOCKS5 proxy |
 | `proxy_username` | none | Optional proxy login for Web requests; authenticated local playback proxying is not supported |
+
+### Rustifly Tune
+
+**Settings → Rustifly Tune** opens a page with a sound of its own. Up to ten
+filters share one curve, and **Bass**, **Voice** and **Treble** move broad
+ranges. **Spatial Audio** places virtual speakers for headphones or widens the
+stage of real ones. **Smart Volume** evens out loud and quiet songs. Nine
+favourites keep tunings you want to return to.
+
+While Rustifly Tune is on, only its curve and the correction of the current
+output apply. The ten bands and the sound modes rest until you turn it off.
+It starts switched off.
 
 ### Combining equalizer presets
 

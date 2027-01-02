@@ -17,9 +17,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zekovdev/rustifly/releases/download/v3.1.0/rustifly-v3.1.0-x86_64-pc-windows-msvc.msi"><img src="docs/assets/images/windows.svg" width="175" alt="Download the Windows installer (13.57 MiB)"></a>
-  <a href="https://github.com/zekovdev/rustifly/releases/download/v3.1.0/rustifly-v3.1.0-x86_64-pc-windows-msvc.zip"><img src="docs/assets/images/portable.svg" width="131" alt="Download the portable ZIP (16.00 MiB)"></a><br>
-  <sub><a href="https://github.com/zekovdev/rustifly/releases/tag/v3.1.0">v3.1.0</a> &nbsp;·&nbsp; Windows x64 &nbsp;·&nbsp; Spotify Premium required</sub>
+  <a href="https://github.com/zekovdev/rustifly/releases/download/v3.2.0/rustifly-v3.2.0-x86_64-pc-windows-msvc.msi"><img src="docs/assets/images/windows.svg" width="175" alt="Download the Windows installer (13.73 MiB)"></a>
+  <a href="https://github.com/zekovdev/rustifly/releases/download/v3.2.0/rustifly-v3.2.0-x86_64-pc-windows-msvc.zip"><img src="docs/assets/images/portable.svg" width="131" alt="Download the portable ZIP (16.20 MiB)"></a><br>
+  <sub><a href="https://github.com/zekovdev/rustifly/releases/tag/v3.2.0">v3.2.0</a> &nbsp;·&nbsp; Windows x64 &nbsp;·&nbsp; Spotify Premium required</sub>
 </p>
 
 <p align="center">
@@ -33,14 +33,13 @@
 https://github.com/user-attachments/assets/5422c0aa-6116-4d95-9e45-aa7e5db878cc
 
 <p align="center">
-  <sub><a href="https://github.com/zekovdev/rustifly/raw/v3.1.0/media/Rustifly-3.1.mp4">Demo MP4</a> &nbsp;·&nbsp;
-  <a href="https://github.com/zekovdev/rustifly/releases/tag/v3.1.0">What’s new</a> &nbsp;·&nbsp;
+  <sub><a href="https://github.com/zekovdev/rustifly/releases/tag/v3.2.0">What’s new</a> &nbsp;·&nbsp;
   <a href="https://github.com/zekovdev/rustifly/issues/new/choose">Report a bug</a></sub>
 </p>
 
 <h2 align="center"><a name="start-listening"></a>Start listening</h2>
 
-1. **Get Rustifly.** Run the [Windows installer](https://github.com/zekovdev/rustifly/releases/download/v3.1.0/rustifly-v3.1.0-x86_64-pc-windows-msvc.msi) (13.57 MiB) or extract the entire [portable ZIP](https://github.com/zekovdev/rustifly/releases/download/v3.1.0/rustifly-v3.1.0-x86_64-pc-windows-msvc.zip) (16.00 MiB) and open `rustifly.exe`. If you’re on 2.x, install 3.1.0 manually. Windows may show a warning because the signing certificate is self-signed.
+1. **Get Rustifly.** Run the [Windows installer](https://github.com/zekovdev/rustifly/releases/download/v3.2.0/rustifly-v3.2.0-x86_64-pc-windows-msvc.msi) (13.73 MiB) or extract the entire [portable ZIP](https://github.com/zekovdev/rustifly/releases/download/v3.2.0/rustifly-v3.2.0-x86_64-pc-windows-msvc.zip) (16.20 MiB) and open `rustifly.exe`. If you’re on 2.x, install 3.2.0 manually. Windows may show a warning because the signing certificate is self-signed.
 2. **Connect Spotify.** With a Spotify Premium account, [create an app in the Spotify dashboard](https://developer.spotify.com/dashboard). Select **Web API** and add `http://127.0.0.1:8989/login` as the redirect URI.
 3. **Sign in.** Paste only the **Client ID** into Rustifly. Keep the client secret private. Finish signing in through your browser, then use the built-in player or choose **Set up Soloist** for lossless audio where available.
 
@@ -56,7 +55,9 @@ https://github.com/user-attachments/assets/5422c0aa-6116-4d95-9e45-aa7e5db878cc
 |:--|:--|
 | **Synced lyrics** | Follow the words as they’re sung when timing is available. Use the side panel, full screen or a second display. |
 | **Rustifly DJ** | Click the cover above your playlists to start a discovery mix. Click the name to preview the tracks or try Gaming and Training. |
-| **Equalizer** | Drag a ten-band curve over the live spectrum. Try 21 presets, adjust balance or switch to mono. Save profiles per device with automatic headroom. |
+| **Artist pages** | Open **Radio** next to **Follow** or browse **This Is [Artist]** when Spotify features the playlist on the artist’s page. |
+| **Equalizer** | Start with one of 22 ten-band presets. Fine-tune it with seven linked 31-band presets and six parametric presets. Choose one of six corrections per output or import your own measurements. |
+| **Rustifly Tune** | Place ten free filters on one curve and adjust bass, voice and treble. Add virtual speakers for headphones, a wider stage for real ones or Smart Volume. Keep nine favourites. |
 | **Audio Inspector** | Check the reported format and sample rate. With Soloist on Windows, you can also monitor buffering and underruns. |
 | **Studio** | Revisit your listening year, find a past play and use **Other versions** to find alternate editions by artist and title. |
 | **Library** | Pin albums, organize playlists in folders and drag tracks into place. Play local files from a folder you choose. |
@@ -91,10 +92,17 @@ The background stays still when playback pauses, the window is in the background
 <h2 align="center"><a name="windows-benchmarks"></a>Windows benchmarks</h2>
 
 <p align="center">
-  <img src="docs/assets/images/windows-players-ram.svg" width="820" alt="Median private RAM during playback on one Windows 11 PC. Rustifly used 64.7 MiB, Spotifast 114.4 MiB and Spotify 732.9 MiB.">
+  Rustifly 3.0.1 · Spotifast 0.19.0 · Spotify 1.3.14.3042<br>
+  <a href="#test-setup">Test setup and limits</a> · December 28, 2026
 </p>
 
-All three players used the same track, account and output device on one Windows 11 PC. **Rustifly** used the least private RAM during playback and showed controls and album covers first (**384 ms**). **Spotifast** opened its first window in **194 ms**, just ahead of Rustifly at **197 ms**, and used the least CPU and GPU during foreground playback. Results vary with hardware, settings and library size.
+<p align="center">
+  <img src="docs/assets/images/windows-players-ram.svg" width="820" alt="Median private working set during playback on one Windows 11 PC. Rustifly used 64.7 MiB, Spotifast 114.4 MiB and Spotify 732.9 MiB.">
+</p>
+
+On this PC, **Rustifly** showed controls and covers first (**384 ms**). **Spotifast** opened its first window first (**194 ms**) and used the least CPU and GPU during the 9.5-second foreground run. All three used the same track, account and output device.
+
+The charts show **private working set**, the private pages resident in RAM. Rustifly 3.0.1 had the lowest median at 64.73 MiB. Its committed memory was 201.14 MiB. Windows can evict pages while their memory stays allocated. Hardware, settings and library size affect both figures.
 
 <details>
 <summary><strong>Compare startup, disk space, RAM, CPU and GPU</strong></summary>
@@ -109,8 +117,8 @@ All three players used the same track, account and output device on one Windows 
 | Main executable | 34.84 MiB | 40.27 MiB | 3.96 MiB |
 | App with active decoder | 58.23 MiB | 62.53 MiB | 459.91 MiB |
 | Playing · processes | 4 | 4 | 7 |
-| Playing · private RAM | 64.73 MiB | 114.35 MiB | 732.92 MiB |
-| Playing · peak private RAM | 64.75 MiB | 114.37 MiB | 743.57 MiB |
+| Playing · median private working set | 64.73 MiB | 114.35 MiB | 732.92 MiB |
+| Playing · peak private working set | 64.75 MiB | 114.37 MiB | 743.57 MiB |
 | Playing · working set incl. shared pages | 137.62 MiB | 233.56 MiB | 1149.07 MiB |
 | Playing · committed memory | 201.14 MiB | 199.19 MiB | 999.03 MiB |
 | Playing · CPU | 0.6168% | 0.3495% | 0.9558% |
@@ -124,8 +132,11 @@ All three players used the same track, account and output device on one Windows 
 
 </details>
 
+<a name="test-setup"></a>
 <details>
 <summary><strong>How the measurements were taken</strong></summary>
+
+The table covers the versions shown above. Only the foreground private working set has a recorded peak here. Startup figures are medians, CPU and GPU cover a measurement interval, and minimized results list both runs. These are historical results. They cannot establish current memory use or long-term stability.
 
 **Test setup · December 28, 2026.** Ryzen 7 7800X3D, RTX 4070 Ti, Windows 11 Pro build 26300. Same account, track, output device and maximized desktop area. Rustifly and Spotifast reported FLAC at 44.1 kHz. Spotify displayed Lossless. Audio paths and home screens differed.
 
