@@ -331,6 +331,27 @@ fn profiles(app: &mut App, ui: &mut egui::Ui, de: bool, e: &mut Engine) {
     ui.data_mut(|d| d.insert_temp(id, text));
 }
 
+// A parametric bank may have multiple peaks at the same frequency. Prefer
+// the actual handle under the pointer, then the nearest frequency column.
+fn band_hit(pos: Pos2, handles: impl Iterator<Item = Pos2>, selected: usize) -> (usize, bool) {
+    let mut best = (0, false);
+    let mut score = f32::INFINITY;
+    for (i, at) in handles.enumerate() {
+        let distance = at.distance_sq(pos);
+        let direct = distance <= 36.;
+        let candidate = if direct {
+            distance
+        } else {
+            37. + (at.x - pos.x).abs()
+        };
+        if candidate < score || (candidate == score && i == selected) {
+            best = (i, direct);
+            score = candidate;
+        }
+    }
+    best
+}
+
 fn bands(app: &mut App, ui: &mut egui::Ui, de: bool, engine: &mut Engine, param: bool) {
     let p = &app.palette;
     let ten = app.settings.eq_bands_db;
@@ -442,34 +463,46 @@ fn bands(app: &mut App, ui: &mut egui::Ui, de: bool, engine: &mut Engine, param:
             eq.graphic[i]
         }
     };
+    let pick = |pos| {
+        band_hit(
+            pos,
+            (0..count).map(|i| pos2(plot.x(centre(i, e)), plot.y(gain(i, e)))),
+            selected,
+        )
+    };
     let hit = response
         .hover_pos()
         .or_else(|| response.interact_pointer_pos())
-        .map(|pos| {
-            (0..count)
-                .min_by(|&a, &b| {
-                    let distance = |i| (plot.x(centre(i, e)) - pos.x).abs();
-                    distance(a).total_cmp(&distance(b))
-                })
-                .unwrap_or(0)
-        });
-    if let Some(i) = hit
+        .map(pick);
+    if let Some((i, direct)) = hit
         && response.is_pointer_button_down_on()
         && let Some(pos) = response.interact_pointer_pos()
     {
-        if !param || !response.dragged() {
+        if param && response.drag_started() {
+            // Press and movement can arrive in the same frame.
+            selected = pick(
+                ui.input(|input| input.pointer.press_origin())
+                    .unwrap_or(pos),
+            )
+            .0;
+        } else if !param || !response.dragged() {
             selected = i;
         }
-        let db = plot.db(pos.y);
-        if param {
-            e.parametric[selected].db = db;
-            if response.dragged() {
-                e.parametric[selected].hz = (20.
-                    * 10f32.powf(3. * ((pos.x - plot.0.left()) / plot.0.width()).clamp(0., 1.)))
-                .round();
+        // Selecting a handle to inspect its precise value must not snap
+        // it to the drag grid and inadvertently unlink the active preset.
+        if !direct || response.dragged() {
+            let db = plot.db(pos.y);
+            if param {
+                e.parametric[selected].db = db;
+                if response.dragged() {
+                    e.parametric[selected].hz = (20.
+                        * 10f32
+                            .powf(3. * ((pos.x - plot.0.left()) / plot.0.width()).clamp(0., 1.)))
+                    .round();
+                }
+            } else {
+                e.graphic[i] = db;
             }
-        } else {
-            e.graphic[i] = db;
         }
     }
     if response.double_clicked() {
@@ -548,9 +581,11 @@ fn bands(app: &mut App, ui: &mut egui::Ui, de: bool, engine: &mut Engine, param:
     painter.add(Shape::line(points, Stroke::new(2., p.accent)));
     for i in 0..count {
         let at = pos2(plot.x(centre(i, e)), plot.y(gain(i, e)));
-        let hover = ui
-            .ctx()
-            .animate_bool_with_time(id.with(i), hit == Some(i), 0.12);
+        let hover = ui.ctx().animate_bool_with_time(
+            id.with(i),
+            hit.is_some_and(|(band, _)| band == i),
+            0.12,
+        );
         let radius = if selected == i {
             5.
         } else {
@@ -644,4 +679,18 @@ fn bands(app: &mut App, ui: &mut egui::Ui, de: bool, engine: &mut Engine, param:
         engine.graphic = e.graphic;
     }
     ui.data_mut(|d| d.insert_temp(id, selected));
+}
+
+#[test]
+fn coincident_frequencies_select_the_clicked_peak() {
+    let points = [pos2(30., 80.), pos2(30., 10.), pos2(31., 65.)];
+    let hit = |x, y| band_hit(pos2(x, y), points.into_iter(), 0);
+    assert_eq!(hit(30., 11.), (1, true));
+    assert_eq!(hit(31., 79.), (0, true));
+    assert_eq!(hit(31., 65.), (2, true));
+    assert_eq!(hit(40., 65.), (2, false));
+    assert_eq!(
+        band_hit(points[0], [points[0]; 2].into_iter(), 1),
+        (1, true)
+    );
 }

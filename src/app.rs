@@ -1893,13 +1893,14 @@ impl App {
                 .ok()
         };
         #[cfg(windows)]
-        let media_controls = options.media_controls.then(|| {
-            take_prestarted_media_controls().unwrap_or_else(|| {
+        let media_controls = options.media_controls.then_some(()).and_then(|_| {
+            take_prestarted_media_controls().or_else(|| {
                 let wake = waker.clone();
                 std::thread::Builder::new()
                     .name("media-controls-start".into())
                     .spawn(move || MediaControls::start(media_app(), move || wake.wake()))
-                    .expect("unable to start the media controls thread")
+                    .inspect_err(|err| log::warn!("Media controls unavailable: {err}"))
+                    .ok()
             })
         });
         let backend = Backend::spawn(
@@ -11161,7 +11162,10 @@ impl App {
                                     item.uri().starts_with("spotify:track:")
                                         || item.uri().starts_with("spotify:episode:")
                                 })
-                                && r.state.context.as_ref().is_none_or(|c| c.uri.trim().is_empty())
+                                && r.state
+                                    .context
+                                    .as_ref()
+                                    .is_none_or(|c| c.uri.trim().is_empty())
                         })
                         && self.resume_snapshot()
                     {
@@ -11432,7 +11436,10 @@ impl App {
             && self.transferring_to.is_none()
             && self.queued_play.is_none()
             && let Some(id) = self.soloist_device_id.clone()
-            && self.selected_device.as_ref().is_none_or(|selected| selected == &id)
+            && self
+                .selected_device
+                .as_ref()
+                .is_none_or(|selected| selected == &id)
             && let Some(active) = self.remote_fresh().and_then(|r| playing_device(&r.state))
             && Some(active) == self.local_device_id.as_deref()
             && active != id
@@ -13040,11 +13047,9 @@ impl App {
             .map(|context| context.uri.clone())
             .filter(|context| !context.is_empty())
             .or_else(|| {
-                self.resume_context
-                    .clone()
-                    .filter(|context| {
-                        !context.trim().is_empty() && self.resume_track.as_ref() == Some(&uri)
-                    })
+                self.resume_context.clone().filter(|context| {
+                    !context.trim().is_empty() && self.resume_track.as_ref() == Some(&uri)
+                })
             });
         let mut request = match context {
             Some(context) => PlayRequest::context(context).starting_at_uri(uri),
@@ -34906,11 +34911,14 @@ mod tests {
         app.backend.take_remote_play_requests();
         app.toggle_play();
         let plays = app.backend.take_remote_play_requests();
-        assert!(matches!(plays.as_slice(),
-            [ApiRequest::Remote { device_id: Some(id), play: Some(play), .. }]
-                if id == "own" && play.context_uri.is_none()
-                    && play.uris == ["spotify:track:remembered"] && play.position_ms == 24_000
-        ), "{plays:?}");
+        assert!(
+            matches!(plays.as_slice(),
+                [ApiRequest::Remote { device_id: Some(id), play: Some(play), .. }]
+                    if id == "own" && play.context_uri.is_none()
+                        && play.uris == ["spotify:track:remembered"] && play.position_ms == 24_000
+            ),
+            "{plays:?}"
+        );
         app.backend.shutdown();
     }
 
@@ -34941,10 +34949,13 @@ mod tests {
         };
         app.handle_api(failed());
         let plays = app.backend.take_remote_play_requests();
-        assert!(matches!(plays.as_slice(),
-            [ApiRequest::Remote { device_id: Some(id), play: Some(play), .. }]
-                if id == "own" && play.uris == ["spotify:track:paused"] && play.position_ms == 17_000
-        ), "{plays:?}");
+        assert!(
+            matches!(plays.as_slice(),
+                [ApiRequest::Remote { device_id: Some(id), play: Some(play), .. }]
+                    if id == "own" && play.uris == ["spotify:track:paused"] && play.position_ms == 17_000
+            ),
+            "{plays:?}"
+        );
         app.handle_api(failed());
         assert!(app.backend.take_remote_play_requests().is_empty());
         app.backend.shutdown();

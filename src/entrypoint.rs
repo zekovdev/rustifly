@@ -433,8 +433,6 @@ pub(crate) fn run() -> eframe::Result<()> {
     // creates a new one when the tray or MPRIS asks for it. Plain window
     // lifecycle, portable across desktops.
     let waker = backend::Waker::default();
-    #[cfg(windows)]
-    rustifly::app::prestart_media_controls(&waker);
 
     // A second launch surfaces the instance already running instead of
     // starting a rival one. Held for the lifetime of the process.
@@ -447,7 +445,13 @@ pub(crate) fn run() -> eframe::Result<()> {
     let instance = if guarded {
         let hidden = cli.start_hidden && link.is_none();
         match single_instance::acquire(&waker, link.as_deref(), hidden) {
-            single_instance::Outcome::Only(guard) => Some(guard),
+            single_instance::Outcome::Only(guard) => {
+                // A second launch and an isolated screenshot must never
+                // register a competing Windows media session.
+                #[cfg(windows)]
+                rustifly::app::prestart_media_controls(&waker);
+                Some(guard)
+            }
             single_instance::Outcome::Surfaced if hidden => {
                 log::info!("Rustifly is already running");
                 return Ok(());

@@ -1792,6 +1792,30 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 app.settings.eq_bands_db = crate::listening::PRESETS[0];
             }
             // Settings filtered down to the equalizer, with Rock applied.
+            "settings-eq-match"
+            | "settings-eq-sub"
+            | "settings-eq-clarity"
+            | "settings-eq-relief" => {
+                use crate::eq::presets::{Fine, Focus, Relief};
+                app.demo_settings_filter = Some("Equalizer".into());
+                app.settings.eq_on = true;
+                app.settings.eq_bands_db = crate::eq::PRESETS[9].bands_db;
+                app.output_devices = Loadable::Loaded(demo_outputs());
+                app.settings.audio_engine.fine = Some(if surface == "settings-eq-match" {
+                    Fine::Auto
+                } else {
+                    Fine::Sub
+                });
+                if matches!(surface, "settings-eq-clarity" | "settings-eq-relief") {
+                    app.settings.audio_engine.focus = Some(Focus::Clarity);
+                }
+                if surface == "settings-eq-relief"
+                    && let Some(id) = app.audio_profile_id()
+                {
+                    app.settings.corrections.entry(id).or_default().relief =
+                        Some(Relief::Sibilance);
+                }
+            }
             "settings-equalizer" => {
                 app.demo_settings_filter = Some("Equalizer".into());
                 app.settings.eq_on = true;
@@ -2793,6 +2817,11 @@ pub(crate) mod tests {
         click(&mut app, "Clear preset");
         assert_eq!(app.output_eq().engine.fine, None);
         assert_eq!(app.output_eq().engine.graphic[5], 3.);
+        apply_flags(&mut app, Some("settings"), Some("settings-eq-relief"));
+        let eq = app.output_eq();
+        assert_eq!(eq.engine.fine, Some(Fine::Sub));
+        assert_eq!(eq.engine.focus, Some(Focus::Clarity));
+        assert_eq!(eq.correction.unwrap().relief, Some(Relief::Sibilance));
         app.backend.shutdown();
     }
 
