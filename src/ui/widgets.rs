@@ -606,6 +606,7 @@ pub fn warm_card_covers(
     url: impl Fn(usize) -> Option<String>,
 ) {
     let columns = grid_columns(ui.available_width());
+    let size = grid_art(ui.available_width());
     let url = |index: usize| if index < count { url(index) } else { None };
     let rows = (count.div_ceil(columns), columns);
     warm_covers(
@@ -614,7 +615,7 @@ pub fn warm_card_covers(
         rows,
         card_height + CARD_GAP,
         CARDS_AHEAD,
-        CARD_ART,
+        size,
         url,
     );
 }
@@ -693,38 +694,57 @@ pub fn virtual_wrapped_cards(
     if count == 0 {
         return;
     }
-    let spacing = CARD_GAP / 2.0;
-    let row_width = ui.available_width().max(CARD_WIDTH);
-    let cards_per_row = grid_columns(row_width);
+    let cards_per_row = grid_columns(ui.available_width());
     let row_count = count.div_ceil(cards_per_row);
-    // CARD_GAP is already in the row height. Do not also inherit item_spacing.y.
-    let previous_spacing = ui.spacing().item_spacing;
-    ui.spacing_mut().item_spacing.y = 0.0;
     let grid_id = ui.unique_id().with("virtual-card");
-    virtual_rows(ui, row_count, card_height + CARD_GAP, |ui, row| {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(spacing, CARD_GAP);
-            let start = row * cards_per_row;
-            let end = (start + cards_per_row).min(count);
-            for index in start..end {
-                ui.scope_builder(UiBuilder::new().scope_id(grid_id.with(index)), |ui| {
-                    card(ui, index);
-                });
-            }
+    grid_frame(ui, |ui| {
+        let row_width = ui.available_width();
+        // CARD_GAP is already in the row height. Do not also inherit item_spacing.y.
+        ui.spacing_mut().item_spacing.y = 0.0;
+        virtual_rows(ui, row_count, card_height + CARD_GAP, |ui, row| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, CARD_GAP);
+                let start = row * cards_per_row;
+                let end = (start + cards_per_row).min(count);
+                for index in start..end {
+                    ui.scope_builder(UiBuilder::new().scope_id(grid_id.with(index)), |ui| {
+                        card(ui, index);
+                    });
+                }
+            });
+            ui.allocate_space(vec2(row_width, CARD_GAP));
         });
-        ui.allocate_space(vec2(row_width, CARD_GAP));
     });
-    ui.spacing_mut().item_spacing = previous_spacing;
 }
 
-/// How many cards a row of [`virtual_wrapped_cards`] `width` points wide
-/// holds.
+/// The padding inside a [`card`], around its cover.
+const CARD_PAD: f32 = (CARD_WIDTH - CARD_ART) / 2.0;
+
+/// How many cards a row of a grid `width` points wide holds, with covers
+/// near the size a shelf's have.
 fn grid_columns(width: f32) -> usize {
-    let spacing = CARD_GAP / 2.0;
-    let width = width.max(CARD_WIDTH);
-    ((width + spacing) / (CARD_WIDTH + spacing))
-        .floor()
-        .max(1.0) as usize
+    let gap = CARD_PAD * 2.0;
+    ((width + gap) / (SHELF_COVER + gap)).round().max(1.0) as usize
+}
+
+/// The cover size that lets a grid's cards fill `width`. It is rounded down
+/// to an exact eighth, so adding up a row never wraps its last card.
+fn grid_art(width: f32) -> f32 {
+    let gap = CARD_PAD * 2.0;
+    let art = (width + gap) / grid_columns(width) as f32 - gap - 0.01;
+    ((art * 8.0).floor() / 8.0).max(96.0)
+}
+
+/// Lets the covers, not the padding of the cards, end at the page's edges,
+/// and tells the cards inside how large their covers are.
+fn grid_frame(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let art = grid_art(ui.available_width());
+    egui::Frame::NONE
+        .outer_margin(egui::Margin::symmetric(-(CARD_PAD as i8), 0))
+        .show(ui, |ui| {
+            let info = egui::UiStackInfo::default().with_tag_value(GRID_ART, art);
+            ui.scope_builder(UiBuilder::new().ui_stack_info(info), add_contents);
+        });
 }
 
 /// Asks for the next page when the user scrolls near the end of a list.
@@ -3453,6 +3473,7 @@ impl CardCover {
 }
 
 const SHELF_ART: &str = "rustifly-shelf-art";
+const GRID_ART: &str = "rustifly-grid-art";
 /// The cards' own padding keeps the covers apart.
 const SHELF_GAP: f32 = 0.0;
 /// The size a shelf's covers come out near, whatever the window's width.
@@ -3464,10 +3485,29 @@ fn shelf_art(width: f32) -> f32 {
     ((width + gap) / columns - gap).max(96.0)
 }
 
+/// The size of a shelf's covers when it holds `count` cards. A shelf that
+/// would leave part of its row empty gets larger covers and ends at the
+/// page's edge; one of only a few cards keeps the usual size.
+fn filled_shelf_art(width: f32, count: usize) -> f32 {
+    let gap = CARD_WIDTH - CARD_ART + SHELF_GAP;
+    let usual = shelf_art(width);
+    let columns = ((width + gap) / (usual + gap)).round();
+    let count = count as f32;
+    if count >= columns || count < columns * 0.5 {
+        return usual;
+    }
+    (width + gap) / count.max((columns * 0.66).ceil()) - gap
+}
+
 fn card_art(ui: &Ui) -> f32 {
     ui.stack()
         .tags()
         .get_downcast::<f32>(SHELF_ART)
+        .or_else(|| {
+            ui.stack()
+                .iter()
+                .find_map(|level| level.tags().get_downcast::<f32>(GRID_ART))
+        })
         .copied()
         .unwrap_or(CARD_ART)
 }
@@ -3476,13 +3516,22 @@ fn on_shelf(ui: &Ui) -> bool {
     ui.stack().tags().get_downcast::<f32>(SHELF_ART).is_some()
 }
 
-/// Fixed height of a [`card`] row for virtualised grids.
-pub fn card_row_height(ui: &mut Ui) -> f32 {
+/// The height of a [`card`] where `ui` stands.
+fn card_row_height(ui: &mut Ui) -> f32 {
+    let lines = if on_shelf(ui) { 1.0 } else { 2.0 };
+    card_height(ui, card_art(ui), lines)
+}
+
+/// Fixed height of a [`card`] row for [`virtual_wrapped_cards`] in `ui`.
+pub fn grid_card_height(ui: &mut Ui) -> f32 {
+    card_height(ui, grid_art(ui.available_width()), 2.0)
+}
+
+fn card_height(ui: &mut Ui, image_size: f32, lines: f32) -> f32 {
     const PAD: f32 = 12.0;
     const TITLE_GAP: f32 = 10.0;
     const SUBTITLE_GAP: f32 = 2.0;
     const BOTTOM_PAD: f32 = 8.0;
-    let image_size = card_art(ui);
     let title_font = theme::semibold(14.0);
     let subtitle_font = theme::regular(13.0);
     let (title_row, subtitle_row) = ui.fonts_mut(|fonts| {
@@ -3491,7 +3540,6 @@ pub fn card_row_height(ui: &mut Ui) -> f32 {
             fonts.row_height(&subtitle_font),
         )
     });
-    let lines = if on_shelf(ui) { 1.0 } else { 2.0 };
     PAD + image_size + TITLE_GAP + title_row + SUBTITLE_GAP + lines * subtitle_row + BOTTOM_PAD
 }
 
@@ -3739,7 +3787,9 @@ fn shelf_cards(
     let page_key = shelf_id.with("page");
     let paged = ui.ctx().data_mut(|data| data.remove_temp::<f32>(page_key));
     let inset = ((CARD_WIDTH - CARD_ART) * 0.5) as i8;
-    let art = shelf_art(ui.available_width());
+    let count_key = shelf_id.with("count");
+    let count = ui.data(|data| data.get_temp::<usize>(count_key));
+    let art = filled_shelf_art(ui.available_width(), count.unwrap_or(0));
     let shelf = egui::Frame::NONE
         .outer_margin(egui::Margin::symmetric(-inset, 0))
         .show(ui, |ui| {
@@ -3767,6 +3817,15 @@ fn shelf_cards(
             )
         })
         .inner;
+    // The covers' size follows the number of cards, which only a pass tells.
+    let counted = (shelf.content_size.x / (art + CARD_WIDTH - CARD_ART)).round() as usize;
+    if count != Some(counted) {
+        ui.data_mut(|data| data.insert_temp(count_key, counted));
+        if filled_shelf_art(ui.available_width(), counted) != art {
+            ui.ctx()
+                .request_discard("a shelf fits its covers to their number");
+        }
+    }
     let mut view = shelf.inner_rect.shrink2(vec2(f32::from(inset), 0.0));
     // The available height can be taller than a card or shrink to almost
     // nothing at the foot of the page. Clip the arrows with the cards
@@ -3832,9 +3891,11 @@ fn shelf_cards(
 
 /// A wrapping grid of cards.
 pub fn grid(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(CARD_GAP / 2.0, CARD_GAP);
-        add_contents(ui);
+    grid_frame(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, CARD_GAP);
+            add_contents(ui);
+        });
     });
 }
 
@@ -3908,8 +3969,7 @@ pub fn skeleton_cards_filling(
     round: bool,
     min_height: f32,
 ) {
-    let spacing = CARD_GAP / 2.0;
-    let columns = ((ui.available_width() + spacing) / (CARD_WIDTH + spacing))
+    let columns = ((ui.available_width() + 0.5) / (card_art(ui) + CARD_PAD * 2.0))
         .floor()
         .max(1.0) as usize;
     let rows = count.max(1).div_ceil(columns);
@@ -4173,7 +4233,7 @@ pub fn thin_slider_at(
         }
         let bar = Rect::from_center_size(
             rect.center(),
-            vec2(rect.width(), 3.5 + 2.0 * warmth + pressed),
+            vec2(rect.width(), 4.0 + 2.0 * warmth + pressed),
         );
         let track_color = if palette.dark {
             Color32::from_white_alpha(50)
@@ -4187,18 +4247,9 @@ pub fn thin_slider_at(
         );
         let fill = palette.text.lerp_to_gamma(palette.accent, warmth);
         let head = pos2(filled.right(), bar.center().y);
-        if id == egui::Id::unique("seek-slider") {
-            super::pulse::waveform(ui, bar, head.x, fill);
-        }
-        if palette.dark {
-            for (reach, light) in [(11.0, 8), (8.0, 14), (5.5, 26)] {
-                ui.painter()
-                    .circle_filled(head, reach, Color32::from_white_alpha(light));
-            }
-        }
         ui.painter().rect_filled(filled, 2.0, fill);
         ui.painter()
-            .circle_filled(head, 3.5 + 2.5 * warmth + pressed, palette.text);
+            .circle_filled(head, 5.0 + 2.0 * warmth + pressed, palette.text);
     }
     event
 }
@@ -4475,10 +4526,19 @@ pub fn search_field(
 }
 
 /// A toggle drawn as a switch: fastframe-ui's, in the look's switch style.
-pub fn switch(ui: &mut Ui, _palette: &Palette, label: &str, on: &mut bool) -> egui::Response {
+pub fn switch(ui: &mut Ui, palette: &Palette, label: &str, on: &mut bool) -> egui::Response {
     let response =
         ui.add(fastframe_ui::Toggle::without_label(on).style(&fastframe_ui::toggle_styles::Switch));
     let checked = *on;
+    if !checked {
+        // The track alone is hard to see on a dark page.
+        ui.painter().rect_stroke(
+            response.rect,
+            response.rect.height() / 2.0,
+            egui::Stroke::new(1.0, palette.dim.gamma_multiply(0.7)),
+            egui::StrokeKind::Inside,
+        );
+    }
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), checked, label)
     });
@@ -4567,6 +4627,34 @@ pub fn setting_row_sized(
         control(ui);
     });
     ui.add_space(10.0);
+}
+
+/// Like [`setting_row_sized`], with what the setting does told once the
+/// pointer rests on its name.
+pub fn quiet_row(
+    ui: &mut Ui,
+    palette: &Palette,
+    label: &str,
+    about: &str,
+    control_width: f32,
+    control: impl FnOnce(&mut Ui),
+) {
+    let top = ui.cursor().min;
+    let reserved = (control_width + 16.0).max(SETTING_CONTROL_WIDTH);
+    let right = ui.max_rect().right();
+    setting_row_sized(ui, palette, label, "", control_width, control);
+    let name = egui::Rect::from_min_max(top, egui::pos2(right, ui.cursor().top()));
+    about_on_hover(ui, name, reserved, label, about);
+}
+
+/// Tells `about` once the pointer rests on a row's name, left of the
+/// `reserved` points its control keeps, and to a screen reader at once.
+pub fn about_on_hover(ui: &Ui, row: egui::Rect, reserved: f32, label: &str, about: &str) {
+    let name = row.with_max_x((row.right() - reserved).max(row.left() + 140.0));
+    let id = ui.scope_id().with(("row-about", label));
+    let response = ui.interact(name, id, Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), about));
+    response.on_hover_text(about);
 }
 
 /// A labelled text field: the caption sits above the box.
@@ -5491,10 +5579,22 @@ mod tests {
     }
 
     #[test]
+    fn half_full_shelves_grow_to_the_edge() {
+        let gap = CARD_WIDTH - CARD_ART + SHELF_GAP;
+        let filled = |count| (1748.0 + gap) / (filled_shelf_art(1748.0, count) + gap);
+        assert!((filled(6) - 6.0).abs() < 0.001);
+        assert!((filled(5) - 6.0).abs() < 0.001);
+        for count in [0, 1, 3, 9, 20] {
+            assert_eq!(filled_shelf_art(1748.0, count), shelf_art(1748.0));
+        }
+    }
+
+    #[test]
     fn card_grids_fetch_covers_by_their_own_columns() {
         assert_eq!(grid_columns(100.0), 1);
-        assert_eq!(grid_columns(CARD_WIDTH * 2.0 + CARD_GAP / 2.0), 2);
-        assert_eq!(grid_columns(CARD_WIDTH * 2.0 + CARD_GAP / 2.0 - 1.0), 1);
+        assert_eq!(grid_columns(360.0), 2);
+        assert_eq!(grid_columns(264.0), 2);
+        assert_eq!(grid_columns(263.0), 1);
         let (mut tops, mut width) = (Vec::new(), 0.0);
         let size = vec2(800.0, 400.0);
         run(
@@ -5509,6 +5609,18 @@ mod tests {
         let first_row = tops.iter().take_while(|top| (**top - tops[0]).abs() < 0.5);
         assert_eq!(first_row.count(), grid_columns(width));
         assert!(grid_columns(width) > 1);
+    }
+
+    #[test]
+    fn card_grids_fill_the_width_of_the_page() {
+        for width in 300..1600 {
+            let width = width as f32 + 0.3;
+            let columns = grid_columns(width) as f32;
+            let room = width + CARD_PAD * 2.0;
+            let used = (0..columns as usize).fold(0.0, |x, _| x + grid_art(width) + CARD_PAD * 2.0);
+            assert!(used <= room, "{width}: the last card wraps");
+            assert!(room - used < 0.2 * columns, "{width}: {} left", room - used);
+        }
     }
 
     #[test]

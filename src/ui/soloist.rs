@@ -3,7 +3,7 @@
 //! Setup is one card, one job at a time. After setup the app never comes back
 //! here by itself: `banner` reports on the player over the working app, and
 //! `settings` holds what stays true of it.
-use super::settings::{RowText, filtered_note, filtered_row};
+use super::settings::{RowText, filtered_choice, filtered_note, filtered_row};
 use crate::{
     app::App,
     i18n::gettext,
@@ -843,8 +843,11 @@ pub(super) fn rows(app: &App) -> [RowText<'static>; ROWS] {
                 Failure::Unsupported.message(locale)
             },
         )
-        .when(!enabled),
-        RowText::new(gettext(locale, "Status"), status_text(app)).when(enabled),
+        .when(!enabled)
+        .live(true),
+        RowText::new(gettext(locale, "Status"), status_text(app))
+            .when(enabled)
+            .live(true),
         RowText::new(gettext(locale, "Version"), version_text(app)).when(
             enabled
                 && matches!(
@@ -859,7 +862,8 @@ pub(super) fn rows(app: &App) -> [RowText<'static>; ROWS] {
                 gettext(locale, "Lossless")
             ),
         )
-        .when(enabled),
+        .when(enabled)
+        .live(true),
         RowText::new(
             gettext(locale, "Normalize volume"),
             gettext(
@@ -975,7 +979,7 @@ pub(super) fn settings(
         });
     }
     filtered_note(ui, &palette, needle, section, &rows[VERSION]);
-    filtered_row(ui, &palette, needle, section, &rows[QUALITY], |ui| {
+    filtered_choice(ui, &palette, needle, section, &rows[QUALITY], |ui| {
         quality_picker(app, ui);
     });
     filtered_row(ui, &palette, needle, section, &rows[NORMALIZE], |ui| {
@@ -996,18 +1000,11 @@ pub(super) fn settings(
         }
     });
     if needle.is_empty() {
-        if theme::link(
-            ui,
-            gettext(locale, "Setup, privacy and limitations"),
-            theme::regular(13.0),
-            palette.secondary,
-        )
-        .clicked()
-        {
+        let label = gettext(locale, "Setup, privacy and limitations");
+        if super::settings::guide_row(ui, &palette, &label) {
             app.actions
                 .push(Action::OpenGuide(crate::opener::Guide::Soloist));
         }
-        ui.add_space(10.0);
     }
 }
 
@@ -1021,32 +1018,19 @@ fn quality_picker(app: &mut App, ui: &mut egui::Ui) {
         (Some(4), gettext(locale, "Very high")),
         (Some(5), gettext(locale, "Lossless")),
     ];
-    let selected = choices
-        .iter()
-        .find(|(level, _)| *level == current)
-        .map_or_else(|| choices[0].1.clone(), |(_, label)| label.clone());
-    let response = egui::ComboBox::from_id_salt("soloist_quality")
-        .selected_text(selected.as_ref())
-        .width(160.0_f32.min(ui.available_width()))
-        .popup_style(crate::theme::dropdown())
-        .show_ui(ui, |ui| {
-            for (level, label) in &choices {
-                if crate::theme::choice(ui, current == *level, label.as_ref()).clicked()
-                    && current != *level
-                {
-                    app.settings.soloist_quality = *level;
-                    app.soloist_prefs_changed = Some(std::time::Instant::now());
-                    app.actions.push(Action::SettingsChanged);
-                }
-            }
-        });
-    let name = gettext(locale, "Audio quality");
-    response.response.widget_info(|| {
-        let mut info =
-            egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), name.as_ref());
-        info.current_text_value = Some(selected.to_string());
-        info
-    });
+    let steps = |level| match level {
+        None => 0,
+        Some(2) => 14,
+        Some(3) => 30,
+        Some(4) => 60,
+        Some(_) => 200,
+    };
+    let palette = app.palette;
+    if let Some(level) = super::settings::quality_choice(ui, &palette, &choices, current, steps) {
+        app.settings.soloist_quality = level;
+        app.soloist_prefs_changed = Some(std::time::Instant::now());
+        app.actions.push(Action::SettingsChanged);
+    }
 }
 
 /// What the status row offers: the one action that helps, if any.

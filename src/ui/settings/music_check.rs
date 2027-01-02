@@ -161,7 +161,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
                 (t("Verschoben oder umbenannt", "Moved or renamed"), &r.moved),
             ] {
                 if !rows.is_empty() {
-                    ui.collapsing(format!("{name} · {}", rows.len()), |ui| {
+                    crate::theme::disclosure(ui, format!("{name} · {}", rows.len()), |ui| {
                         for (a, b) in rows {
                             ui.label(format!("{}  →  {}", a.display(), b.display()));
                         }
@@ -169,7 +169,8 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
             if !r.missing.is_empty() {
-                ui.collapsing(
+                crate::theme::disclosure(
+                    ui,
                     format!(
                         "{} · {}",
                         t("Fehlend oder geändert", "Missing or changed"),

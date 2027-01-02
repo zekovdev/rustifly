@@ -276,6 +276,7 @@ pub enum Page {
     Queue,
     Settings,
     SoundStudio,
+    Tune,
 }
 
 impl Page {
@@ -299,6 +300,7 @@ impl Page {
             Page::Queue => "queue".into(),
             Page::Settings => "settings".into(),
             Page::SoundStudio => "sound".into(),
+            Page::Tune => "tune".into(),
         }
     }
 
@@ -316,6 +318,7 @@ impl Page {
             "queue" => Page::Queue,
             "settings" => Page::Settings,
             "sound" => Page::SoundStudio,
+            "tune" | "sonar" => Page::Tune,
             other => {
                 let (kind, id) = other.split_once(':')?;
                 match kind {
@@ -1821,6 +1824,8 @@ pub enum Action {
     Listen,
     SetEqPreamp(f32),
     SetAudioEngine(Box<crate::eq::engine::Engine>),
+    /// Keeps a Tune tuning in a favourite's place, or clears the place.
+    TuneSlot(usize, Option<Box<crate::eq::engine::Tune>>),
     SetCorrection(String, Option<Box<crate::eq::engine::Correction>>),
     #[cfg(all(windows, feature = "soloist-native-audio"))]
     ExclusiveOutput(bool),

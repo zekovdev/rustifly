@@ -198,6 +198,47 @@ fn system_reduced(_desktop_animations: Option<bool>) -> bool {
     read != 0 && enabled == 0
 }
 
+/// Whether a screen reader runs. Most set the system flag; Narrator does not
+/// and is known by its mutex.
+#[cfg(windows)]
+pub fn screen_reader() -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETSCREENREADER, SystemParametersInfoW};
+    let mut running: windows_sys::core::BOOL = 0;
+    // SAFETY: the pointer is to a live BOOL, which this query writes.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETSCREENREADER,
+            0,
+            (&mut running as *mut windows_sys::core::BOOL).cast(),
+            0,
+        )
+    };
+    if read == 0 || running != 0 {
+        return true;
+    }
+    // SAFETY: the name is a static, terminated string; the handle is closed.
+    unsafe {
+        let narrator = OpenMutexW(
+            SYNCHRONIZATION_SYNCHRONIZE,
+            0,
+            windows_sys::w!("NarratorRunning"),
+        );
+        if narrator.is_null() {
+            return false;
+        }
+        CloseHandle(narrator);
+    }
+    true
+}
+
+/// Elsewhere this is not known, so a reader is assumed.
+#[cfg(not(windows))]
+pub fn screen_reader() -> bool {
+    true
+}
+
 #[cfg(target_os = "macos")]
 fn system_reduced(_desktop_animations: Option<bool>) -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()

@@ -209,10 +209,31 @@ pub fn paint_line(
     font: FontId,
     color: Color32,
 ) -> Rect {
-    if !fastframe_ui::bidi::has_rtl(text) {
-        return painter.text(pos2(left, y), Align2::LEFT_CENTER, text, font, color);
+    let rtl = fastframe_ui::bidi::has_rtl(text);
+    let mut galley = if rtl {
+        layout_line(painter, text, font.clone(), color)
+    } else {
+        painter.layout_no_wrap(text.to_owned(), font.clone(), color)
+    };
+    let room = (right - left).max(0.0);
+    // Words that do not fit end in an ellipsis instead of running into what
+    // stands beside them.
+    if galley.size().x > room + 0.5 {
+        if rtl {
+            galley = layout(painter, text, font, color, room, 1, Some(ELLIPSIS));
+            let rect = Rect::from_x_y_ranges(
+                left..=right.max(left),
+                y - galley.size().y / 2.0..=y + galley.size().y / 2.0,
+            );
+            let pos = galley_pos(rect, &galley);
+            let drawn = galley.rect.translate(pos.to_vec2());
+            painter.galley(pos, galley, color);
+            return drawn;
+        }
+        let mut job = LayoutJob::simple(text.to_owned(), font, color, room);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        galley = painter.layout_job(job);
     }
-    let galley = layout_line(painter, text, font, color);
     let rect = if is_rtl(text) {
         Align2::RIGHT_CENTER.anchor_size(pos2(right, y), galley.size())
     } else {
@@ -242,6 +263,43 @@ mod tests {
     /// One unit of width per character, so a row's width is its length.
     fn by_character(piece: &str) -> f32 {
         piece.chars().count() as f32
+    }
+
+    #[test]
+    fn a_painted_line_ends_before_what_stands_beside_it() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let line = |right: f32, text: &str| {
+                paint_line(
+                    ui.painter(),
+                    100.0,
+                    right,
+                    50.0,
+                    text,
+                    FontId::proportional(13.0),
+                    Color32::WHITE,
+                )
+            };
+            for text in [
+                "Dance with Somebody - Radio Version",
+                "Donaudampfschifffahrtsgesellschaft",
+                "שלום עולם זה שיר ארוך מאוד",
+            ] {
+                let whole = line(2000.0, text);
+                for right in [140.0, 180.0, 220.0] {
+                    let cut = line(right, text);
+                    assert!(cut.left() >= 99.0, "{text}: {cut:?}");
+                    assert!(cut.right() <= right + 1.0, "{text}: {cut:?}");
+                    assert!((cut.center().y - 50.0).abs() < 1.0);
+                }
+                // A line with enough room is left as it is.
+                assert!(whole.width() > 120.0);
+                assert!(
+                    (line(100.0 + whole.width() + 1.0, text).width() - whole.width()).abs() < 0.1
+                );
+            }
+        });
+        output.textures_delta.clear();
     }
 
     #[test]

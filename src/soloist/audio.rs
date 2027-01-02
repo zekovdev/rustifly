@@ -146,6 +146,12 @@ struct State {
         any(target_os = "macos", target_os = "windows")
     ))]
     output_volume: OutputVolume,
+    /// Whether the last block went through Pure, for the worker's output.
+    #[cfg(all(
+        feature = "soloist-native-audio",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    pure: AtomicBool,
     #[cfg(target_os = "linux")]
     route_volume: OutputVolume,
 }
@@ -178,6 +184,11 @@ impl State {
                 any(target_os = "macos", target_os = "windows")
             ))]
             output_volume: OutputVolume::default(),
+            #[cfg(all(
+                feature = "soloist-native-audio",
+                any(target_os = "macos", target_os = "windows")
+            ))]
+            pure: AtomicBool::new(false),
             #[cfg(target_os = "linux")]
             route_volume: OutputVolume::default(),
         }

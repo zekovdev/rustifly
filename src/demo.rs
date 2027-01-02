@@ -1215,6 +1215,28 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 app.search.query.clear();
                 app.search.committed.clear();
             }
+            // A listening history, for the mix Home makes from it.
+            "mix" => {
+                let tracks: Vec<_> = app
+                    .home
+                    .top_tracks
+                    .get()
+                    .into_iter()
+                    .flatten()
+                    .take(12)
+                    .cloned()
+                    .collect();
+                if let Some(mut song) = app.now_playing() {
+                    for track in tracks {
+                        song.uri = track.uri.clone();
+                        song.title = track.name.clone();
+                        song.subtitle = track.artist_names();
+                        for tick in 0..120 {
+                            app.studio.log(&song, 600, tick == 50, false);
+                        }
+                    }
+                }
+            }
             "soloist-audio" => {
                 app.soloist_audio = true;
                 app.tap.push(&demo_sound(), 1.0);
@@ -1787,6 +1809,14 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 app.actions.push(Action::SettingsChanged);
             }
             "settings-look" => app.demo_settings_filter = Some("Look".into()),
+            "tune" => {
+                app.settings.eq_on = true;
+                let tune = &mut app.settings.audio_engine.tune;
+                tune.on = true;
+                tune.spatial = true;
+                let kept = crate::eq::engine::Tune { bass: 4.0, ..*tune };
+                app.settings.tune_slots[0] = Some(kept);
+            }
             "sound-studio" => {
                 app.settings.eq_on = true;
                 app.settings.eq_bands_db = crate::listening::PRESETS[0];
@@ -2855,6 +2885,110 @@ pub(crate) mod tests {
         apply_flags(&mut app, Some("home"), Some("focus"));
         accessible_frame(&ctx, &mut app, vec![]);
         assert!(app.listening_lab.is_none());
+    }
+
+    #[test]
+    fn tune_points_follow_the_pointer_and_its_switch_turns_it_off() {
+        let (ctx, mut app) = accessible_app("tune");
+        app.settings.audio_engine.tune.on = true;
+        app.settings.eq_on = true;
+        apply_flags(&mut app, Some("tune"), Some("focus"));
+        accessible_frame(&ctx, &mut app, vec![]);
+        let tree = accessible_frame(&ctx, &mut app, vec![]);
+        let open = |tree: &egui::accesskit::TreeUpdate| {
+            tree.nodes
+                .iter()
+                .filter_map(|(_, n)| n.label())
+                .find(|label| label.starts_with("Filter "))
+                .map(str::to_owned)
+        };
+        // Nothing is open when the page is entered.
+        assert_eq!(open(&tree).as_deref(), Some("Filter curve"));
+        let graph = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Filter curve"))
+            .and_then(|(_, n)| n.bounds())
+            .expect("the graph");
+        let scale = ctx.pixels_per_point();
+        let (left, right) = (
+            graph.x0 as f32 / scale + 50.0,
+            graph.x1 as f32 / scale - 2.0,
+        );
+        let (top, bottom) = (
+            graph.y0 as f32 / scale + 34.0,
+            graph.y1 as f32 / scale - 28.0,
+        );
+        let at = |hz: f32, db: f32| {
+            egui::pos2(
+                left + (hz / 17.0).ln() / (23_000.0_f32 / 17.0).ln() * (right - left),
+                (top + bottom) / 2.0 - db / 19.7 * (bottom - top) / 2.0,
+            )
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // The third point, from 650 Hz and +1.5 dB.
+        let (from, to) = (at(650.0, 1.5), at(1000.0, 6.0));
+        for events in [
+            vec![egui::Event::PointerMoved(from)],
+            vec![button(from, true)],
+            vec![egui::Event::PointerMoved(from.lerp(to, 0.5))],
+            vec![egui::Event::PointerMoved(to)],
+            vec![button(to, false)],
+            vec![],
+        ] {
+            accessible_frame(&ctx, &mut app, events);
+        }
+        let filter = app.settings.audio_engine.tune.filters[2];
+        assert!((filter.hz - 1000.0).abs() < 12.0, "{filter:?}");
+        assert!((filter.db - 6.0).abs() < 0.15, "{filter:?}");
+        let others = crate::eq::engine::Tune::ZEKOVDEV.filters;
+        assert_eq!(app.settings.audio_engine.tune.filters[0], others[0]);
+        assert!(app.output_eq().engine.tune.on);
+
+        // The moved point is open. A click beside it closes it, a click on
+        // it opens it again, and leaving the page closes it too.
+        let click_at = |app: &mut App, pos| {
+            accessible_frame(&ctx, app, vec![egui::Event::PointerMoved(pos)]);
+            accessible_frame(&ctx, app, vec![button(pos, true)]);
+            accessible_frame(&ctx, app, vec![button(pos, false)]);
+            open(&accessible_frame(&ctx, app, vec![]))
+        };
+        let tree = accessible_frame(&ctx, &mut app, vec![]);
+        assert_eq!(open(&tree).as_deref(), Some("Filter 3"));
+        let beside = at(12_000.0, -14.0);
+        assert_eq!(click_at(&mut app, beside).as_deref(), Some("Filter curve"));
+        assert_eq!(click_at(&mut app, to).as_deref(), Some("Filter 3"));
+        app.open(Page::Settings);
+        accessible_frame(&ctx, &mut app, vec![]);
+        accessible_frame(&ctx, &mut app, vec![]);
+        app.open(Page::Tune);
+        accessible_frame(&ctx, &mut app, vec![]);
+        let tree = accessible_frame(&ctx, &mut app, vec![]);
+        assert_eq!(open(&tree).as_deref(), Some("Filter curve"));
+        assert_eq!(app.settings.audio_engine.tune.filters[2], filter);
+
+        let tree = accessible_frame(&ctx, &mut app, vec![]);
+        let switch = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.label() == Some("Rustifly Tune")
+                    && n.role() != egui::accesskit::Role::Button
+                    && n.supports_action(egui::accesskit::Action::Click)
+            })
+            .expect("the switch")
+            .0;
+        let click = accessible_action(switch, egui::accesskit::Action::Click, None);
+        accessible_frame(&ctx, &mut app, vec![click]);
+        assert!(!app.settings.audio_engine.tune.on);
+        // The moved point waits for the next time.
+        assert_eq!(app.settings.audio_engine.tune.filters[2], filter);
+        app.backend.shutdown();
     }
 
     #[test]
@@ -5911,7 +6045,7 @@ pub(crate) mod tests {
 
     #[test]
     fn accessible_tab_reaches_cards_beyond_the_visible_grid() {
-        use crate::ui::widgets::{CardCover, card, card_row_height, virtual_wrapped_cards};
+        use crate::ui::widgets::{CardCover, card, grid_card_height, virtual_wrapped_cards};
         use egui::accesskit::{Action as AccessibleAction, Role};
         let (ctx, mut app) = accessible_app("card-grid");
         let mut reached_last = false;
@@ -5927,7 +6061,7 @@ pub(crate) mod tests {
                 },
                 |ui| {
                     egui::ScrollArea::vertical().animated(false).show(ui, |ui| {
-                        let height = card_row_height(ui);
+                        let height = grid_card_height(ui);
                         virtual_wrapped_cards(ui, 24, height, |ui, index| {
                             if index == 23 && ui.cursor().top() < ui.clip_rect().bottom() {
                                 reached_last = true;
@@ -8199,6 +8333,8 @@ pub(crate) mod tests {
     fn search_top_result_opens_the_menu_for_its_item() {
         for kind in ["track", "artist", "album", "playlist", "show"] {
             let (ctx, mut app) = accessible_app(&format!("top-result-{kind}"));
+            // Liked songs would match above the top result.
+            app.library.liked = Default::default();
             let (results, title, uri) = match kind {
                 "track" => {
                     let item = track(0);
@@ -8321,6 +8457,8 @@ pub(crate) mod tests {
     #[test]
     fn song_menu_copies_the_title_and_artists_from_a_submenu() {
         let (ctx, mut app) = accessible_app("song-menu-copy-details");
+        // Liked songs would match above the top result.
+        app.library.liked = Default::default();
         let mut item = track(0);
         item.artists = vec![
             ArtistRef {
@@ -8554,6 +8692,10 @@ pub(crate) mod tests {
         uri: &str,
         labels: &[&str],
     ) {
+        // Tall enough for every shelf of the page.
+        let view_frame = |ctx: &egui::Context, app: &mut App, events, view| {
+            view_frame_sized(ctx, app, events, view, egui::vec2(1280.0, 2800.0))
+        };
         view_frame(ctx, app, vec![], view);
         let text = view_frame(ctx, app, vec![], view);
         let below = text

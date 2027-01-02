@@ -553,3 +553,267 @@ fn change_waits_for_writer_and_reuses_both_banks() {
         assert!(banks.contains(&eq.before.chain.as_ptr()));
     }
 }
+
+fn tune(change: impl FnOnce(&mut engine::Tune)) -> EqSettings {
+    let mut eq = configured(Mode::Pure);
+    eq.on = true;
+    eq.engine.tune = engine::Tune {
+        on: true,
+        ..engine::Tune::ZEKOVDEV
+    };
+    change(&mut eq.engine.tune);
+    eq
+}
+
+fn played(eq: EqSettings, rate: u32, input: impl Fn(f64) -> [f64; 2], frames: usize) -> Vec<f64> {
+    let bus = shared();
+    *bus.lock().unwrap() = eq;
+    let mut processor = Processor::at_rate(bus, rate);
+    let mut samples: Vec<f64> = (0..frames)
+        .flat_map(|i| input(i as f64 / f64::from(rate)))
+        .collect();
+    for block in samples.chunks_mut(960) {
+        processor.process(block);
+    }
+    samples
+}
+
+fn power(samples: &[f64]) -> f64 {
+    10. * (samples.iter().map(|s| s * s).sum::<f64>() / samples.len() as f64).log10()
+}
+
+/// Readings from the curve the user's own tuning was taken from.
+#[test]
+fn tune_follows_the_measured_curve() {
+    let curve = engine::Tune::ZEKOVDEV.curve(48_000);
+    for (hz, db) in [
+        (17., 8.32),
+        (20., 8.76),
+        (30., 10.24),
+        (38., 11.36),
+        (99.8, 12.16),
+        (120., 9.12),
+        (150., 5.32),
+        (200., 1.79),
+        (300., 0.88),
+        (664., 1.76),
+        (2000., 0.16),
+        (5000., -2.08),
+        (6000., -4.8),
+        (8000., -5.76),
+        (12_300., -1.84),
+        (20_000., -2.),
+    ] {
+        let here = curve.db_at(hz);
+        assert!((here - db).abs() < 0.12, "{hz} Hz: {here} instead of {db}");
+    }
+}
+
+#[test]
+fn tune_sounds_as_it_is_drawn() {
+    let eq = tune(|_| {});
+    let curve = eq.curve_at(48_000);
+    for hz in [30.0_f32, 80., 1000., 6000., 15_000.] {
+        let tone = |t: f64| [0.05 * (std::f64::consts::TAU * f64::from(hz) * t).sin(); 2];
+        let output = played(eq, 48_000, tone, 48_000);
+        let input: Vec<f64> = (0..48_000)
+            .flat_map(|i| tone(f64::from(i) / 48_000.))
+            .collect();
+        let gain = power(&output[48_000..]) - power(&input[48_000..]);
+        assert!(
+            (gain - f64::from(curve.db_at(hz))).abs() < 0.05,
+            "{hz} Hz: {gain} instead of {}",
+            curve.db_at(hz)
+        );
+    }
+}
+
+#[test]
+fn tune_rests_the_other_curves_and_leaves_them_as_they_were() {
+    let mut eq = tune(|_| {});
+    let alone = eq.curve_at(48_000).db_at(1000.);
+    eq.engine.mode = Mode::Immersive;
+    eq.bands_db = [6.; 10];
+    eq.engine.graphic = [4.; 31];
+    assert_eq!(eq.curve_at(48_000).db_at(1000.), alone);
+    eq.engine.tune.on = false;
+    assert_ne!(eq.curve_at(48_000).db_at(1000.), alone);
+    let off = tune(|s| s.eq = false);
+    assert_eq!(off.curve_at(48_000).db_at(60.), 0.);
+}
+
+#[test]
+fn virtual_speakers_reach_both_ears_and_keep_a_centred_bass() {
+    let quiet = |s: &mut engine::Tune| {
+        s.eq = false;
+        s.spatial = true;
+        s.strength = 1.;
+    };
+    for rate in [44_100, 192_000, 384_000] {
+        let frames = rate as usize / 2;
+        let left = played(tune(quiet), rate, |t| [0.2 * (3000. * t).sin(), 0.], frames);
+        let ear = |ear: usize| {
+            let side: Vec<f64> = left[frames..]
+                .iter()
+                .skip(ear)
+                .step_by(2)
+                .copied()
+                .collect();
+            power(&side)
+        };
+        assert!(ear(1) > ear(0) - 12. && ear(1) < ear(0), "{rate}");
+        let middle = |t: f64| [0.2 * (250. * t).sin(); 2];
+        let output = power(&played(tune(quiet), rate, middle, frames)[frames..]);
+        let input = power(&[0.2 / 2f64.sqrt()]);
+        assert!((output - input).abs() < 0.5, "{rate}: {output} {input}");
+    }
+}
+
+#[test]
+fn smart_volume_brings_songs_closer_and_leaves_silence() {
+    let even = |level: f64| {
+        let eq = tune(|s| {
+            s.eq = false;
+            s.smart = true;
+            s.level = 1.;
+        });
+        let output = played(
+            eq,
+            48_000,
+            move |t| [level * (3000. * t).sin(); 2],
+            48_000 * 15,
+        );
+        power(&output[48_000 * 28..])
+    };
+    let (quiet, loud) = (even(0.06), even(0.3));
+    assert!((loud - quiet).abs() < 1., "{quiet} {loud}");
+    let hiss = even(0.0005);
+    assert!(
+        (hiss - power(&[0.0005 / 2f64.sqrt()])).abs() < 0.1,
+        "{hiss}"
+    );
+}
+
+#[test]
+fn settings_without_tune_load_it_resting() {
+    let engine: Engine = serde_json::from_str(r#"{"mode":"Studio","bass":0.3}"#).unwrap();
+    assert_eq!(engine.tune, engine::Tune::ZEKOVDEV);
+    assert!(!engine.tune.on);
+    // The page had another name before its first release.
+    let old: Engine = serde_json::from_str(r#"{"sonar":{"on":true,"bass":4.0}}"#).unwrap();
+    assert!(old.tune.on && old.tune.bass == 4.0);
+    let broken = engine::Tune {
+        angle: f32::NAN,
+        bass: 90.,
+        ..engine::Tune::ZEKOVDEV
+    }
+    .clean();
+    assert_eq!((broken.angle, broken.bass), (30., 12.));
+}
+
+/// A song with a kick drum under a voice, loud as today's records are.
+fn kick_and_voice(t: f64) -> [f64; 2] {
+    let beat = t % 0.5;
+    let kick = 0.55 * (-beat * 9.).exp() * (std::f64::consts::TAU * 55. * beat).sin();
+    let voice = 0.16 * (std::f64::consts::TAU * 1000. * t).sin();
+    [kick + voice; 2]
+}
+
+/// The level of one tone in the left channel, in decibels.
+fn tone_db(samples: &[f64], rate: f64, hz: f64) -> f64 {
+    let (mut re, mut im) = (0., 0.);
+    for (i, frame) in samples.as_chunks::<2>().0.iter().enumerate() {
+        let (sin, cos) = (std::f64::consts::TAU * hz * i as f64 / rate).sin_cos();
+        re += frame[0] * cos;
+        im += frame[0] * sin;
+    }
+    20. * (2. * re.hypot(im) / (samples.len() / 2) as f64).log10()
+}
+
+fn heard(eq: EqSettings, rate: u32, volume: f64, block: usize) -> Vec<f64> {
+    let bus = shared();
+    *bus.lock().unwrap() = eq;
+    let mut processor = Processor::at_rate(bus, rate);
+    processor.volume(volume);
+    let mut samples: Vec<f64> = (0..rate * 3)
+        .flat_map(|i| kick_and_voice(f64::from(i) / f64::from(rate)))
+        .collect();
+    for block in samples.chunks_mut(block * 2) {
+        processor.process(block);
+    }
+    samples
+}
+
+/// The bass boost once cost the whole song 8.3 dB. Now a voice keeps the
+/// level of the curve while the kick drum plays at the edge of the output.
+#[test]
+fn a_boosted_kick_does_not_turn_the_voice_down() {
+    for rate in [44_100, 48_000, 192_000] {
+        for volume in [0.125, 0.343, 0.7, 1.] {
+            let mut eq = tune(|_| {});
+            eq.headroom = true;
+            let curve = f64::from(eq.engine.tune.curve(rate).db_at(1000.));
+            let output = heard(eq, rate, volume, 480);
+            let tail = &output[rate as usize * 2..];
+            let voice = tone_db(tail, f64::from(rate), 1000.);
+            let change = voice - 20. * 0.16_f64.log10();
+            let peak = tail.iter().fold(0_f64, |a, s| a.max(s.abs())) * volume;
+            eprintln!(
+                "{rate} Hz, volume {volume}: voice {change:+.2} dB, curve {curve:+.2}, peak {peak:.3}"
+            );
+            let least = if volume < 0.38 { 0.3 } else { 4.5 };
+            assert!(change > curve - least && change < curve + 0.3);
+            assert!(peak <= 0.775, "{rate} {volume}: {peak}");
+        }
+    }
+}
+
+/// Where there is room, the bass plays as it is drawn.
+#[test]
+fn the_bass_boost_is_whole_while_there_is_room() {
+    let mut eq = tune(|_| {});
+    eq.headroom = true;
+    let output = heard(eq, 48_000, 0.05, 480);
+    let input: Vec<f64> = (0..48_000 * 3)
+        .flat_map(|i| kick_and_voice(f64::from(i) / 48_000.))
+        .collect();
+    for hz in [54., 56., 80., 1000.] {
+        let gain = tone_db(&output[96_000..], 48_000., hz) - tone_db(&input[96_000..], 48_000., hz);
+        let drawn = f64::from(eq.engine.tune.curve(48_000).db_at(hz as f32));
+        assert!((gain - drawn).abs() < 0.2, "{hz} Hz: {gain} for {drawn}");
+    }
+}
+
+#[test]
+fn tune_plays_the_same_in_blocks_of_any_size() {
+    // The guard reads the level control once a block, and that moves slowly.
+    for (smart, apart) in [(false, 1e-9), (true, 0.01)] {
+        let mut eq = tune(|s| {
+            s.spatial = true;
+            s.smart = smart;
+        });
+        eq.headroom = true;
+        let whole = heard(eq, 48_000, 0.5, 1024);
+        let worst = whole
+            .iter()
+            .zip(heard(eq, 48_000, 0.5, 37))
+            .fold(0_f64, |worst, (a, b)| worst.max((a - b).abs()));
+        assert!(worst < apart, "smart {smart}: {worst}");
+    }
+}
+
+/// Widening must not hollow out what the speakers share.
+#[test]
+fn virtual_speakers_leave_the_middle_as_recorded() {
+    let eq = tune(|s| {
+        s.eq = false;
+        s.spatial = true;
+        s.strength = 0.5;
+    });
+    for hz in [60., 440., 1000., 3000., 9000.] {
+        let tone = move |t: f64| [0.2 * (std::f64::consts::TAU * hz * t).sin(); 2];
+        let output = tone_db(&played(eq, 48_000, tone, 96_000)[96_000..], 48_000., hz);
+        let change = output - 20. * 0.2_f64.log10();
+        assert!(change.abs() < 1.5, "{hz} Hz: {change}");
+    }
+}

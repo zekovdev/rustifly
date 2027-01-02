@@ -23,7 +23,8 @@ fn artist_library(app: &mut App, ui: &mut egui::Ui, artist: &Artist, liked: bool
     let p = app.palette;
     let mut go = None;
     ui.push_id(("artist-library", id), |ui| {
-        ui.collapsing(
+        theme::disclosure(
+            ui,
             format!("{} {}", t("Meine Musik von", "My music by"), artist.name),
             |ui| {
                 if liked
@@ -121,6 +122,7 @@ fn artist_library(app: &mut App, ui: &mut egui::Ui, artist: &Artist, liked: bool
             },
         );
     });
+    ui.add_space(20.0);
     if let Some(page) = go {
         app.actions.push(Action::Open(page));
     }

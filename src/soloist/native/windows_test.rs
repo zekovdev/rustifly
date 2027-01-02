@@ -122,6 +122,9 @@ impl Drop for SilentOutput {
 struct State {
     stop: bool,
     playing: bool,
+    pure: bool,
+    /// What the worker last opened: a shared stream (8) or a raw one (9).
+    opened: Vec<u32>,
     gate: bool,
     gated: bool,
     callbacks: usize,
@@ -166,7 +169,7 @@ extern "C" fn control(context: *mut c_void) -> u32 {
     // SAFETY: the worker holds the Arc until the native function returns.
     let shared = unsafe { &*context.cast::<Shared>() };
     let state = shared.lock();
-    u32::from(state.stop) | (u32::from(state.playing) << 1)
+    u32::from(state.stop) | (u32::from(state.playing) << 1) | (u32::from(state.pure) << 2)
 }
 
 extern "C" fn process(context: *mut c_void, _data: *mut f32, count: usize, rate: u32) {
@@ -202,6 +205,9 @@ extern "C" fn event(context: *mut c_void, event: u32) {
     let shared = unsafe { &*context.cast::<Shared>() };
     if event == 2 {
         shared.lock().resets += 1;
+        shared.changed.notify_all();
+    } else if event == 8 || event == 9 {
+        shared.lock().opened.push(event);
         shared.changed.notify_all();
     }
 }
@@ -306,4 +312,24 @@ fn pause_resume_process_loopback() {
         };
         shared.wait_for("resumed audio samples", |state| state.samples > samples);
     }
+}
+
+/// Run like the test above. Whether a raw stream is granted is up to the device.
+#[test]
+#[ignore = "requires Windows process loopback and an available playback device"]
+fn pure_reopens_the_output_and_keeps_playing() {
+    let _output = SilentOutput::start();
+    let capture = Capture::start();
+    let shared = &capture.shared;
+    shared.wait_for("initial audio samples", |state| state.samples > 0);
+    assert_eq!(shared.lock().opened, [8]);
+    for (pure, count) in [(true, 2), (false, 3)] {
+        shared.lock().pure = pure;
+        shared.wait_for("a new output", |state| state.opened.len() == count);
+        let samples = shared.lock().samples;
+        shared.wait_for("sound after the change", |state| state.samples > samples + 9600);
+    }
+    let opened = shared.lock().opened.clone();
+    println!("opened: {opened:?}");
+    assert_eq!(opened[2], 8);
 }

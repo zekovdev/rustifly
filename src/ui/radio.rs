@@ -479,7 +479,12 @@ pub(super) fn dj_cover(app: &App, ui: &egui::Ui, rect: egui::Rect, radius: f32) 
             || ui.rect_contains_pointer(rect)
             || (!small && playing)
             || ((!small || playing) && !resting));
-    let pulse = super::pulse::read(ctx);
+    // A still sphere needs no levels, and asking for them costs frames.
+    let pulse = if active {
+        super::pulse::read(app, ctx)
+    } else {
+        Default::default()
+    };
     if active && pulse.wave.iter().all(|v| *v == 0.0) {
         super::pulse::meter_frame(app, ctx, if resting { 24 } else { 60 });
     }

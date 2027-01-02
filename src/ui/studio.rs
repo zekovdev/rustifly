@@ -492,7 +492,7 @@ fn dj(app: &mut App, ui: &mut Ui) -> bool {
         ),
     ] {
         if !list.is_empty() {
-            ui.collapsing(format!("{name} · {}", list.len()), |ui| {
+            crate::theme::disclosure(ui, format!("{name} · {}", list.len()), |ui| {
                 list.retain(|key, value| {
                     let remove = ui
                         .push_id(key, |ui| {
@@ -506,7 +506,8 @@ fn dj(app: &mut App, ui: &mut Ui) -> bool {
         }
     }
     if !profile.banned.is_empty() {
-        ui.collapsing(
+        crate::theme::disclosure(
+            ui,
             format!("{} · {}", t("Gesperrt", "Blocked"), profile.banned.len()),
             |ui| {
                 profile.banned.retain(|uri, title| {
@@ -551,16 +552,20 @@ fn dj(app: &mut App, ui: &mut Ui) -> bool {
                     }
                     ui.label(format!("{}   ·   {}", set.date, set.uris.len()));
                 });
-                ui.collapsing(set.names.first().map_or("Mix", String::as_str), |ui| {
-                    for (j, name) in set.names.iter().enumerate() {
-                        if crate::theme::choice(ui, false, name).clicked() {
-                            app.actions.push(Action::PlayUris {
-                                uris: set.uris.clone(),
-                                index: j as u32,
-                            });
+                crate::theme::disclosure(
+                    ui,
+                    set.names.first().map_or("Mix", String::as_str),
+                    |ui| {
+                        for (j, name) in set.names.iter().enumerate() {
+                            if crate::theme::choice(ui, false, name).clicked() {
+                                app.actions.push(Action::PlayUris {
+                                    uris: set.uris.clone(),
+                                    index: j as u32,
+                                });
+                            }
                         }
-                    }
-                });
+                    },
+                );
             });
         }
     }
@@ -1577,44 +1582,29 @@ pub(super) fn instant(app: &mut App, ui: &mut Ui) -> bool {
     if end < hits.len && hits.exact.len() < 4 {
         ui.ctx().request_repaint();
     }
-    let any = !hits.exact.is_empty() || !hits.near.is_empty();
-    if any {
-        theme::text(
-            ui,
-            label(app.locale == Locale::German)("Aus deinen Lieblingssongs", "From Liked Songs"),
-            theme::bold(17.),
-            app.palette.text,
-        );
-        for &i in hits.exact.iter().chain(&hits.near).take(4) {
-            let t = &list.items[i].track;
-            if ui
-                .push_id((t.uri.as_str(), i), |ui| {
-                    crate::theme::choice(
-                        ui,
-                        false,
-                        format!(
-                            "{}  ·  {}",
-                            t.name,
-                            t.artists.first().map_or("", |a| &a.name)
-                        ),
-                    )
-                })
-                .inner
-                .clicked()
-            {
-                app.actions.push(Action::PlayUris {
-                    uris: vec![t.uri.clone()],
-                    index: 0,
-                });
-            }
-        }
-        ui.add_space(12.);
-    }
+    let found: Vec<_> = hits
+        .exact
+        .iter()
+        .chain(&hits.near)
+        .take(4)
+        .map(|&i| list.items[i].track.clone())
+        .collect();
     ui.ctx().data_mut(|d| {
         d.insert_temp(id, hits);
         d.insert_temp(index_id, index);
     });
-    any
+    if found.is_empty() {
+        return false;
+    }
+    let title =
+        label(app.locale == Locale::German)("Aus deinen Lieblingssongs", "From Liked Songs");
+    theme::section_title(ui, &app.palette, title);
+    ui.add_space(4.);
+    super::search::liked_hits(app, ui, &found);
+    // A short window keeps the top result above the player.
+    let compact = ui.ctx().content_rect().height() < 660.0;
+    ui.add_space(if compact { 12. } else { 24. });
+    true
 }
 
 #[cfg(test)]

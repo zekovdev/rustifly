@@ -169,7 +169,9 @@ impl Liquid {
                 let step = elapsed.clamp(0.0, 0.1) as f32;
                 if left > 0.0 {
                     self.clock += step * PACE * left;
-                } else if scene.url.is_some() {
+                } else if scene.url.is_some() && elapsed <= 0.1 {
+                    // It drifts along with a window that is moving anyway.
+                    // Single frames far apart would only make it jump.
                     self.clock += step * 0.07;
                 }
             }
@@ -1185,7 +1187,8 @@ mod tests {
             (4.0, true),
             (15.0, true),
             (16.0, false),
-            (16.2, false),
+            (16.05, false),
+            (16.55, false),
         ] {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -1213,6 +1216,10 @@ mod tests {
         assert!(frames[1] > frames[0]);
         assert_eq!(frames[3], frames[1]);
         assert!(frames[5] > frames[3]);
+        assert_eq!(
+            frames[6], frames[5],
+            "a frame long after the last one jumps"
+        );
     }
 
     #[test]

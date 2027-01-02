@@ -789,12 +789,12 @@ fn install_fonts(ctx: &egui::Context) {
 }
 
 fastframe_icons::icons! {
-    /// Every icon the interface draws. The shared Lucide icons come from
-    /// fastframe-icons; the rest are Rustifly's own files.
+    /// Every icon the interface draws: one family on a grid of 24 with a line
+    /// of 1.8, round ends and wide corners. Filled ones mark what is on.
     pub enum Icon {
         prefix: "rustifly-icon-",
         directory: "../assets/icons/",
-        ArrowLeft => lucide "arrow-left",
+        ArrowLeft => "arrow-left",
         ArrowRight => "arrow-right",
         AudioLines => "audio-lines",
         BadgeCheck => "badge-check",
@@ -802,26 +802,26 @@ fastframe_icons::icons! {
         BookmarkFilled => "bookmark-filled",
         Car => "car",
         Cast => "cast",
-        Check => lucide "check",
-        ChevronDown => lucide "chevron-down",
-        ChevronLeft => lucide "chevron-left",
-        ChevronRight => lucide "chevron-right",
-        ChevronUp => lucide "chevron-up",
-        CircleAlert => lucide "circle-alert",
-        CircleCheck => lucide "circle-check",
+        Check => "check",
+        ChevronDown => "chevron-down",
+        ChevronLeft => "chevron-left",
+        ChevronRight => "chevron-right",
+        ChevronUp => "chevron-up",
+        CircleAlert => "circle-alert",
+        CircleCheck => "circle-check",
         CirclePlay => "circle-play",
         CirclePlus => "circle-plus",
-        CircleX => lucide "circle-x",
-        Clock => lucide "clock",
+        CircleX => "circle-x",
+        Clock => "clock",
         Compass => "compass",
-        Copy => lucide "copy",
+        Copy => "copy",
         Disc => "disc-3",
         Storage => "storage",
-        Ellipsis => lucide "ellipsis",
+        Ellipsis => "ellipsis",
         Expand => "expand",
         Eye => "eye",
         EyeOff => "eye-off",
-        ExternalLink => lucide "external-link",
+        ExternalLink => "external-link",
         Gamepad => "gamepad-2",
         Globe => "globe",
         GripVertical => "grip-vertical",
@@ -830,7 +830,7 @@ fastframe_icons::icons! {
         HeartFilled => "heart-filled",
         House => "house",
         HouseActive => "house-active",
-        Info => lucide "info",
+        Info => "info",
         Laptop => "laptop",
         Library => "library",
         LayoutGrid => "layout-grid",
@@ -840,57 +840,60 @@ fastframe_icons::icons! {
         ListPlus => "list-plus",
         ListVideo => "list-video",
         Loader => "loader-circle",
-        Lock => lucide "lock",
-        LogOut => lucide "log-out",
+        Lock => "lock",
+        LogOut => "log-out",
         Mic => "lyrics",
-        Minus => lucide "minus",
-        Monitor => lucide "monitor",
-        Moon => lucide "moon",
+        Minus => "minus",
+        Monitor => "monitor",
+        Moon => "moon",
         Music => "music",
-        Pause => lucide "pause",
+        Pause => "pause",
         PauseFilled => "pause-filled",
-        PanelLeft => lucide "panel-left",
+        PanelLeft => "panel-left",
         PictureInPicture => "picture-in-picture",
-        Pin => lucide "pin",
-        PinOff => lucide "pin-off",
-        Pencil => lucide "pencil",
-        Play => lucide "play",
+        Pin => "pin",
+        PinOff => "pin-off",
+        Pencil => "pencil",
+        Play => "play",
         PlayFilled => "play-filled",
-        Plus => lucide "plus",
+        Plus => "plus",
         Radio => "radio",
-        Refresh => lucide "refresh-cw",
+        Refresh => "refresh-cw",
         Repeat => "repeat",
         Repeat1 => "repeat-1",
-        Search => lucide "search",
-        Settings => lucide "settings",
+        Search => "search",
+        SearchActive => "search-active",
+        Settings => "settings",
+        SettingsActive => "settings-active",
         Shrink => "shrink",
         Shuffle => "shuffle",
         SkipBack => "skip-back",
         SkipBackFilled => "skip-back-filled",
         SkipForward => "skip-forward",
         SkipForwardFilled => "skip-forward-filled",
-        Smartphone => lucide "smartphone",
+        Smartphone => "smartphone",
         Dj => "dj",
         Appearance => "appearance",
         Dice => "dice",
         Sliders => "sliders",
         Speaker => "speaker",
         Square => "square",
-        SquarePen => lucide "square-pen",
-        Sun => lucide "sun",
+        SquarePen => "square-pen",
+        Sun => "sun",
         Tablet => "tablet",
-        Trash => lucide "trash-2",
+        Trash => "trash-2",
         TrendingUp => "trending-up",
         Tv => "tv",
-        User => lucide "user",
-        Users => lucide "users",
+        User => "user",
+        Users => "users",
+        UsersActive => "users-active",
         Volume => "volume",
         Volume1 => "volume-1",
         Volume2 => "volume-2",
         VolumeX => "volume-x",
         Watch => "watch",
         WifiOff => "wifi-off",
-        X => lucide "x",
+        X => "x",
         Zap => "zap",
     }
 }
@@ -1082,7 +1085,7 @@ impl fastframe_ui::ButtonStyle for Unpainted {
 
 /// Horizontal offset that optically centers play triangles.
 ///
-/// Lucide includes a 1/24-width shift; a measured 3% shift centers the icon at
+/// The glyph includes a 1/24-width shift; a measured 3% shift centers the icon at
 /// Rustifly's sizes. Use this everywhere instead of per-call adjustments.
 pub fn play_glyph_offset(icon: Icon, icon_size: f32) -> Vec2 {
     if matches!(icon, Icon::PlayFilled | Icon::Play) {
@@ -1225,115 +1228,6 @@ pub fn step_button(
     .inner
 }
 
-/// The main play button of a page, which says what it does.
-pub fn play_pill(
-    ui: &mut egui::Ui,
-    palette: &Palette,
-    playing: bool,
-    play: &str,
-    pause: &str,
-    pending: Option<&str>,
-) -> Response {
-    const HEIGHT: f32 = 42.0;
-    const GLYPH: f32 = 15.0;
-    // Keep the entire action row in place through play, buffering and pause.
-    let layout = |label: &str| {
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), semibold(14.5), palette.window)
-    };
-    let play_text = layout(play);
-    let pause_text = layout(pause);
-    let width = play_text.size().x.max(pause_text.size().x);
-    let (label, text) = if playing {
-        (pause, pause_text)
-    } else {
-        (play, play_text)
-    };
-    let size = egui::vec2(width + GLYPH + 46.0, HEIGHT);
-    let sense = if pending.is_some() {
-        Sense::hover()
-    } else {
-        Sense::click()
-    };
-    let (rect, response) = ui.allocate_exact_size(size, sense);
-    response.widget_info(|| match pending {
-        Some(status) => {
-            egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, ui.is_enabled(), status)
-        }
-        None => egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label),
-    });
-    if ui.is_rect_visible(rect) {
-        let (hover, down) = button_feedback(ui, &response);
-        let travel = if crate::motion::reduced(ui.ctx()) {
-            0.0
-        } else {
-            hover - 1.7 * down
-        };
-        let rect = rect.translate(egui::vec2(0.0, -travel * 1.5));
-        let surface = rect.expand2(egui::vec2(2.0, 0.75) * travel);
-        let fill = palette
-            .text
-            .lerp_to_gamma(palette.text_hover(), hover)
-            .lerp_to_gamma(palette.accent, 0.13 * hover + 0.16 * down);
-        if travel > 0.0 {
-            let shadow = egui::epaint::Shadow {
-                offset: [0, 4],
-                blur: 12,
-                spread: 0,
-                color: palette.shadow.gamma_multiply(travel),
-            };
-            ui.painter()
-                .add(shadow.as_shape(surface, CornerRadius::same(9)));
-        }
-        ui.painter()
-            .rect_filled(surface, crate::look::CORNER + 2.0 * hover, fill);
-        let left = rect.left() + 18.0 + (width - text.size().x) * 0.5;
-        let center = egui::pos2(left + GLYPH / 2.0, rect.center().y);
-        let pause = crate::motion::glide(
-            ui.ctx(),
-            response.id.with("morph"),
-            if playing { 1.0 } else { 0.0 },
-            0.19,
-        );
-        let busy = if pending.is_none() {
-            0.0
-        } else if crate::motion::reduced(ui.ctx()) {
-            1.0
-        } else {
-            spinner_strength(ui.ctx(), response.id.with("spinner-strength"))
-        };
-        if busy < 1.0 {
-            transport_glyph(
-                ui.painter(),
-                center,
-                GLYPH + travel * 2.0,
-                palette.window.gamma_multiply(1.0 - busy),
-                pause,
-            );
-        }
-        if pending.is_some() {
-            let rect = Rect::from_center_size(center, Vec2::splat(GLYPH + 1.0));
-            paint_spinner(
-                ui,
-                rect,
-                palette.window.gamma_multiply(busy),
-                [6_500, 14_000],
-            );
-        }
-        ui.painter().galley(
-            egui::pos2(left + GLYPH + 10.0, rect.center().y - text.size().y / 2.0),
-            text,
-            palette.window,
-        );
-    }
-    focus_ring(ui, &response);
-    if let Some(status) = pending {
-        response.on_hover_text(status)
-    } else {
-        response
-    }
-}
-
 /// An [`icon_button`] whose surface shows under the pointer, for the actions
 /// beside a page's play button.
 pub fn pane_button(
@@ -1451,27 +1345,60 @@ fn transport_glyph(
     pause: f32,
 ) {
     let transition = pause * pause * (3.0 - 2.0 * pause);
-    for (x0, x1, h0, h1, left, right) in [
-        (-0.33, 0.04, 0.43, 0.225, -0.35, -0.09),
-        (0.04, 0.45, 0.225, 0.005, 0.09, 0.35),
+    // Each half: where its two sides stand in the triangle, how tall they are
+    // and how far their corners are rounded, then where they stand as a bar.
+    for (sides, bar) in [
+        (
+            [(-0.31, 0.43, 0.13), (0.05, 0.234, 0.0)],
+            [-0.35_f32, -0.09],
+        ),
+        ([(0.0, 0.261, 0.0), (0.39, 0.054, 0.08)], [0.09, 0.35]),
     ] {
-        let corner = |x: f32, y: f32, target: f32, sign: f32| {
-            let a = egui::vec2(x, y * sign);
-            let b = egui::vec2(target, 0.41 * sign);
-            center + (a + (b - a) * transition) * size
+        let corner = |side: usize, sign: f32| {
+            let (x, height, round) = sides[side];
+            let a = egui::vec2(x, height * sign);
+            let b = egui::vec2(bar[side], 0.41 * sign);
+            (
+                center + (a + (b - a) * transition) * size,
+                (round + (0.1 - round) * transition) * size,
+            )
         };
-        let vertices = vec![
-            corner(x0, h0, left, -1.0),
-            corner(x1, h1, right, -1.0),
-            corner(x1, h1, right, 1.0),
-            corner(x0, h0, left, 1.0),
-        ];
         painter.add(egui::Shape::convex_polygon(
-            vertices,
+            rounded_corners(&[
+                corner(0, -1.0),
+                corner(1, -1.0),
+                corner(1, 1.0),
+                corner(0, 1.0),
+            ]),
             ink,
             egui::Stroke::new(0.8, ink),
         ));
     }
+}
+
+/// The outline through `corners`, each bent over the length given with it or
+/// over half of a shorter side.
+fn rounded_corners(corners: &[(egui::Pos2, f32)]) -> Vec<egui::Pos2> {
+    const STEPS: usize = 6;
+    let count = corners.len();
+    let mut outline = Vec::with_capacity(count * (STEPS + 1));
+    for (index, &(at, round)) in corners.iter().enumerate() {
+        if round < 0.01 {
+            outline.push(at);
+            continue;
+        }
+        let towards = |other: egui::Pos2| {
+            let side = other - at;
+            at + side.normalized() * round.min(side.length() / 2.0)
+        };
+        let from = towards(corners[(index + count - 1) % count].0);
+        let to = towards(corners[(index + 1) % count].0);
+        for step in 0..=STEPS {
+            let t = step as f32 / STEPS as f32;
+            outline.push(from.lerp(at, t).lerp(at.lerp(to, t), t));
+        }
+    }
+    outline
 }
 
 /// A disc the size of a [`circle_button`] whose icon is replaced by a
@@ -1903,6 +1830,73 @@ fn link_with_sense(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The name of a page.
+pub fn page_title(ui: &mut egui::Ui, palette: &Palette, label: &str) -> Response {
+    text(ui, label, bold(30.0), palette.text)
+}
+
+/// A line that folds the contents below it in and out.
+pub fn disclosure<R>(
+    ui: &mut egui::Ui,
+    label: impl Into<String>,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    const ROW: f32 = 32.0;
+    const CHEVRON: f32 = 16.0;
+    const GAP: f32 = 8.0;
+    let label = label.into();
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+        ui.ctx(),
+        ui.make_persistent_id(label.as_str()),
+        false,
+    );
+    let visuals = ui.visuals();
+    let (rest, lit) = (visuals.text_color(), visuals.strong_text_color());
+    let room = (ui.available_width() - CHEVRON - GAP).max(0.0);
+    let galley = egui::WidgetText::from(egui::RichText::new(&label).font(semibold(14.0)))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            room,
+            egui::FontSelection::Default,
+        );
+    let width = CHEVRON + GAP + galley.size().x;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, ROW), Sense::click());
+    if response.clicked() {
+        state.toggle(ui);
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, ui.is_enabled(), &label)
+    });
+    let open = state.is_open();
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_expanded(open));
+    if ui.is_rect_visible(rect) {
+        let (hover, _) = button_feedback(ui, &response);
+        let color = rest.lerp_to_gamma(lit, hover);
+        let turn = state.openness(ui.ctx()) * std::f32::consts::FRAC_PI_2;
+        let chevron = Rect::from_center_size(
+            egui::pos2(rect.left() + CHEVRON / 2.0, rect.center().y),
+            Vec2::splat(CHEVRON),
+        );
+        Icon::ChevronRight
+            .image(color, CHEVRON)
+            .rotate(turn, Vec2::splat(0.5))
+            .paint_at(ui, chevron);
+        let text = egui::pos2(
+            rect.left() + CHEVRON + GAP,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        ui.painter()
+            .galley_with_override_text_color(text, galley, color);
+    }
+    focus_ring(ui, &response);
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    state
+        .show_body_indented(&response, ui, add)
+        .map(|body| body.inner)
+}
+
 pub fn section_title(ui: &mut egui::Ui, palette: &Palette, label: &str) -> Response {
     text(ui, label, bold(20.0), palette.text)
 }
@@ -2260,75 +2254,6 @@ pub(crate) mod tests {
             output.textures_delta.clear();
         }
         assert_eq!(sides, [(28.0, 28.0), (38.0, 38.0)]);
-    }
-
-    #[test]
-    fn play_pill_changes_its_face_without_moving_the_hit_target() {
-        for palette in [Palette::dark(), Palette::light()] {
-            for reduced in [false, true] {
-                let ctx = egui::Context::default();
-                install(&ctx);
-                crate::motion::apply(&ctx, reduced);
-                let draw = |events, playing, pending| {
-                    let mut target = Rect::NOTHING;
-                    let input = egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(400.0, 180.0),
-                        )),
-                        events,
-                        ..Default::default()
-                    };
-                    let mut output = ctx.run_ui(input, |ui| {
-                        ui.add_space(16.0);
-                        target =
-                            play_pill(ui, &palette, playing, "Wiedergabe", "Pause", pending).rect;
-                    });
-                    output.textures_delta.clear();
-                    let face = output
-                        .shapes
-                        .iter()
-                        .find_map(|s| match &s.shape {
-                            egui::Shape::Rect(r)
-                                if r.fill.is_opaque() && r.rect.contains(target.center()) =>
-                            {
-                                Some(r)
-                            }
-                            _ => None,
-                        })
-                        .expect("play button surface");
-                    (target, face.rect, face.fill)
-                };
-                let (target, rest, base) = draw(vec![], false, None);
-                assert_eq!(target, draw(vec![], false, Some("Startet…")).0);
-                assert_eq!(target, draw(vec![], true, None).0);
-                assert_eq!(target, draw(vec![], false, None).0);
-                let point = target.center();
-                let (over, raised, tint) =
-                    draw(vec![egui::Event::PointerMoved(point)], false, None);
-                let (down, pressed, contact) = draw(
-                    vec![egui::Event::PointerButton {
-                        pos: point,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: Default::default(),
-                    }],
-                    false,
-                    None,
-                );
-                assert_eq!(target, over);
-                assert_eq!(target, down);
-                assert_ne!(base, tint);
-                assert_ne!(tint, contact);
-                if reduced {
-                    assert_eq!(rest, raised);
-                    assert_eq!(rest, pressed);
-                } else {
-                    assert!(raised.top() < rest.top());
-                    assert!(pressed.width() < raised.width());
-                }
-            }
-        }
     }
 
     #[test]

@@ -15,6 +15,8 @@ use librespot_playback::{NUM_CHANNELS, SAMPLE_RATE};
 pub mod engine;
 #[cfg(test)]
 mod engine_tests;
+mod field;
+mod guard;
 pub mod presets;
 
 /// The centre frequencies in hertz, an octave apart as ISO 266 has them, so
@@ -74,6 +76,11 @@ impl EqSettings {
         Self {
             engine: engine::Engine {
                 correction_on: self.engine.correction_on,
+                // The tuning of the Tune page is the user's own work.
+                tune: engine::Tune {
+                    on: false,
+                    ..self.engine.tune
+                },
                 ..Default::default()
             },
             on: true,
@@ -125,11 +132,11 @@ impl EqSettings {
 
     fn prepare(&self, preview: bool, rate: f64, filters: &mut Vec<Biquad>) -> f64 {
         filters.clear();
-        if self.engine.mode == engine::Mode::Pure {
+        if self.engine.pure() {
             return 0.;
         }
         let on = self.on || preview;
-        if on {
+        if on && !self.engine.tune.on {
             write_chain(&self.bands_db, rate, filters);
         }
         let legacy = filters.len();
@@ -137,7 +144,9 @@ impl EqSettings {
             .engine
             .append(filters, rate, on, &self.bands_db, self.correction);
         let preamp = if on { f64::from(self.preamp_db) } else { 0. };
-        if self.headroom && filters.len() > legacy {
+        // Tune is levelled by loudness, like the ten bands. Its bass boost
+        // takes no part: that gives way by itself, see `guard`.
+        if self.headroom && filters.len() > legacy && !self.engine.tune.on {
             // Narrow boosts can fall between the ten legacy weighting points.
             // Include the actual filter centres, plus a logarithmic grid to
             // catch overlapping boosts. Credit any attenuation in the profile.
@@ -163,7 +172,7 @@ impl EqSettings {
     /// What the headroom takes off, in decibels: the loudness the curve adds.
     pub fn headroom_db(&self) -> f32 {
         let mut filters = Vec::with_capacity(engine::CAPACITY);
-        if self.engine.mode == engine::Mode::Pure {
+        if self.engine.pure() {
             return 0.;
         }
         self.preamp_db - self.prepare(true, f64::from(SAMPLE_RATE), &mut filters) as f32
@@ -171,7 +180,7 @@ impl EqSettings {
 
     fn lift(&self, filters: &[Biquad]) -> f64 {
         if self.headroom {
-            loudness_db(filters)
+            loudness_db(filters, false)
         } else {
             0.0
         }
@@ -181,11 +190,7 @@ impl EqSettings {
     /// same weighted spectrum, then attenuate only. No live PCM is retained.
     /// This is a filter estimate, not a LUFS measurement of the recording.
     pub(crate) fn compare(mut pair: [Self; 2], rate: u32) -> Option<[Self; 2]> {
-        if rate < 8000
-            || pair
-                .iter()
-                .any(|p| !p.on || p.engine.mode == engine::Mode::Pure)
-        {
+        if rate < 8000 || pair.iter().any(|p| !p.on || p.engine.pure()) {
             return None;
         }
         let mut target = f64::INFINITY;
@@ -247,7 +252,7 @@ const LOUDNESS: [f64; 10] = [-12.0, -2.0, 0.0, -1.0, -3.0, -5.0, -6.0, -7.0, -11
 /// How much louder music plays through the filters, in decibels, never below
 /// 0. Taking off the curve's highest point instead would hide every boost
 /// behind quieter mids; the limiter catches the few peaks this lets by.
-fn loudness_db(filters: &[Biquad]) -> f64 {
+fn loudness_db(filters: &[Biquad], boost: bool) -> f64 {
     if filters.is_empty() {
         return 0.0;
     }
@@ -255,6 +260,7 @@ fn loudness_db(filters: &[Biquad]) -> f64 {
     for (hz, weight) in active_bands(filters[0].sample_rate).iter().zip(LOUDNESS) {
         let gain: f64 = filters
             .iter()
+            .filter(|filter| boost || !filter.boost)
             .map(|filter| filter.gain_db_at(f64::from(*hz)))
             .sum();
         before += 10f64.powf(weight / 10.0);
@@ -566,6 +572,11 @@ struct Biquad {
     delta: f64,
     a1: f64,
     a2: f64,
+    /// A shelf's own numerator over its denominator's. Bells need only
+    /// `delta`, and keep their faster path.
+    shelf: Option<[f64; 2]>,
+    /// A boost of Tune's bass, which `guard` takes back where it must.
+    boost: bool,
     z1: [f64; 2],
     z2: [f64; 2],
 }
@@ -589,12 +600,56 @@ impl Biquad {
         }
     }
 
+    /// A shelf after the same cookbook, its steepness given by `q`.
+    fn shelf(high: bool, hz: f64, q: f64, gain_db: f64, sample_rate: f64) -> Self {
+        let a = 10f64.powf(gain_db / 40.0);
+        let (sin, cos) = (std::f64::consts::TAU * hz / sample_rate).sin_cos();
+        let root = a.sqrt() * sin / q;
+        // The high shelf is the low one mirrored around a quarter of the rate.
+        let side = if high { -1.0 } else { 1.0 };
+        let (up, down) = (a + 1.0, a - 1.0);
+        let a0 = up + side * down * cos + root;
+        let a1 = -2.0 * side * (down + side * up * cos) / a0;
+        let a2 = (up + side * down * cos - root) / a0;
+        let b0 = a * (up - side * down * cos + root) / a0;
+        let b1 = 2.0 * side * a * (down - side * up * cos) / a0;
+        let b2 = a * (up - side * down * cos - root) / a0;
+        Self {
+            sample_rate,
+            delta: b0 - 1.0,
+            a1,
+            a2,
+            shelf: Some([b1 - a1, b2 - a2]),
+            ..Self::default()
+        }
+    }
+
+    /// One frame through a shelf: the recurrence of a bell with a numerator
+    /// of its own.
+    #[inline]
+    fn run_shelf(&mut self, [d1, d2]: [f64; 2], frame: &mut [f64; 2]) {
+        for (i, sample) in frame.iter_mut().enumerate() {
+            let change = self.delta * *sample + self.z1[i];
+            self.z1[i] = d1 * *sample + self.z2[i] - self.a1 * change;
+            self.z2[i] = d2 * *sample - self.a2 * change;
+            *sample += change;
+        }
+    }
+
     /// The filter's gain at a frequency, in decibels, from its transfer
     /// function on the unit circle: what is played, including the bend
     /// the bilinear transform puts near the top of the band.
     fn gain_db_at(&self, hz: f64) -> f64 {
         let w = std::f64::consts::TAU * hz / self.sample_rate;
         let (sin, cos) = w.sin_cos();
+        if let Some([d1, d2]) = self.shelf {
+            let (sin2, cos2) = (2.0 * w).sin_cos();
+            let power = |c0: f64, c1: f64, c2: f64| {
+                (c0 + c1 * cos + c2 * cos2).powi(2) + (c1 * sin + c2 * sin2).powi(2)
+            };
+            let over = power(1.0 + self.delta, self.a1 + d1, self.a2 + d2);
+            return 10.0 * (over / power(1.0, self.a1, self.a2)).log10();
+        }
         let re = ((1.0 + self.a2) * cos + self.a1).powi(2);
         let im = 1.0 - self.a2;
         let numerator = re + ((im + 2.0 * self.delta) * sin).powi(2);
@@ -630,6 +685,9 @@ impl Biquad {
     #[cfg(target_arch = "x86_64")]
     #[inline]
     fn run(&mut self, frame: &mut [f64; 2]) {
+        if let Some(shelf) = self.shelf {
+            return self.run_shelf(shelf, frame);
+        }
         if cfg!(target_feature = "fma") {
             // SAFETY: only enabled for explicit FMA builds. Match the block path.
             unsafe { self.run_fma(frame) }
@@ -743,6 +801,9 @@ impl Biquad {
     #[cfg(not(target_arch = "x86_64"))]
     #[inline]
     fn run(&mut self, frame: &mut [f64; 2]) {
+        if let Some(shelf) = self.shelf {
+            return self.run_shelf(shelf, frame);
+        }
         for (i, sample) in frame.iter_mut().enumerate() {
             let input = self.delta * *sample;
             let change = input + self.z1[i];
@@ -763,8 +824,12 @@ const BLEND_SECONDS: f64 = 0.030;
 /// One complete setting, ready to run: filters, gain and channel placing.
 struct Stage {
     space: Option<engine::Space>,
+    field: Option<field::Field>,
     /// Shared coefficients with independent left and right histories.
     chain: Vec<Biquad>,
+    /// Filters ahead of the bass boosts, which the guard keeps in check.
+    plain: usize,
+    guard: Option<guard::Guard>,
     gain: f64,
     shaping: bool,
     mono: bool,
@@ -789,16 +854,33 @@ impl Stage {
         settings: &EqSettings,
         sample_rate: f64,
         volume: f64,
-        chain: Vec<Biquad>,
+        mut chain: Vec<Biquad>,
         db: f64,
     ) -> Self {
+        chain.sort_unstable_by_key(|filter| filter.boost);
+        let plain = chain.partition_point(|filter| !filter.boost);
+        let guard = (plain < chain.len()).then(|| {
+            let lift = if settings.headroom {
+                loudness_db(&chain, true) - loudness_db(&chain, false)
+            } else {
+                0.
+            };
+            guard::Guard::new(sample_rate, lift, volume)
+        });
         let gain = 10f64.powf(db / 20.);
         let space = engine::Space::new(settings.engine, sample_rate, volume);
-        let pure = settings.engine.mode == engine::Mode::Pure;
+        let field = settings
+            .on
+            .then(|| field::Field::new(&settings.engine.tune, sample_rate))
+            .flatten();
+        let pure = settings.engine.pure();
         Self {
-            shaping: space.is_some() || !(chain.is_empty() && gain == 1.0),
+            shaping: space.is_some() || field.is_some() || !(chain.is_empty() && gain == 1.0),
             space,
+            field,
             chain,
+            plain,
+            guard,
             gain,
             mono: !pure && settings.mono,
             sides: if pure {
@@ -818,12 +900,16 @@ impl Stage {
     fn run(&mut self, mut frame: [f64; NUM_CHANNELS as usize]) -> [f64; NUM_CHANNELS as usize] {
         if self.shaping {
             frame = frame.map(|s| if s.is_finite() { s * self.gain } else { 0.0 });
-            for filter in &mut self.chain {
+            for filter in &mut self.chain[..self.plain] {
                 filter.run(&mut frame);
             }
+            self.boost(std::slice::from_mut(&mut frame));
         }
         if let Some(space) = &mut self.space {
             space.run(&mut frame);
+        }
+        if let Some(field) = &mut self.field {
+            field.run(&mut frame);
         }
         if self.mono {
             frame = [(frame[0] + frame[1]) / 2.0; NUM_CHANNELS as usize];
@@ -837,6 +923,21 @@ impl Stage {
         frame
     }
 
+    /// The bass boosts, each frame beside its unboosted self.
+    #[inline]
+    fn boost(&mut self, frames: &mut [[f64; 2]]) {
+        if let Some(guard) = &mut self.guard {
+            for frame in frames {
+                let plain = *frame;
+                for filter in &mut self.chain[self.plain..] {
+                    filter.run(frame);
+                }
+                let after = self.field.as_ref().map_or(1., field::Field::gain);
+                *frame = guard.run(plain, *frame, after);
+            }
+        }
+    }
+
     // Process a fixed number of filters per pass so the compiler can hold
     // both channel histories in registers. Per-channel operation order is
     // unchanged, including rounding at every filter.
@@ -847,17 +948,29 @@ impl Stage {
             }
             #[cfg(target_arch = "x86_64")]
             {
-                let (groups, tail) = self.chain.as_chunks_mut::<GROUP>();
-                for group in groups {
-                    Biquad::run_group(group, frames);
-                }
-                for filter in tail {
-                    Biquad::run_group(std::array::from_mut(filter), frames);
+                let chain = &mut self.chain[..self.plain];
+                let mut at = 0;
+                while at < chain.len() {
+                    if let Some(shelf) = chain[at].shelf {
+                        for frame in &mut *frames {
+                            chain[at].run_shelf(shelf, frame);
+                        }
+                        at += 1;
+                    } else if let Some(group) = chain[at..]
+                        .first_chunk_mut::<GROUP>()
+                        .filter(|group| group.iter().all(|f| f.shelf.is_none()))
+                    {
+                        Biquad::run_group(group, frames);
+                        at += GROUP;
+                    } else {
+                        Biquad::run_group(std::array::from_mut(&mut chain[at]), frames);
+                        at += 1;
+                    }
                 }
             }
             #[cfg(not(target_arch = "x86_64"))]
             {
-                let (groups, tail) = self.chain.as_chunks_mut::<3>();
+                let (groups, tail) = self.chain[..self.plain].as_chunks_mut::<3>();
                 for group in groups {
                     for frame in &mut *frames {
                         for filter in &mut *group {
@@ -871,10 +984,16 @@ impl Stage {
                     }
                 }
             }
+            self.boost(frames);
         }
         if let Some(space) = &mut self.space {
             for frame in &mut *frames {
                 space.run(frame);
+            }
+        }
+        if let Some(field) = &mut self.field {
+            for frame in &mut *frames {
+                field.run(frame);
             }
         }
         if self.mono || self.sides != [1.0; 2] {
@@ -891,6 +1010,12 @@ impl Stage {
     fn forget(&mut self) {
         if let Some(space) = &mut self.space {
             space.reset();
+        }
+        if let Some(field) = &mut self.field {
+            field.reset();
+        }
+        if let Some(guard) = &mut self.guard {
+            guard.reset();
         }
         for filter in &mut self.chain {
             filter.z1 = [0.0; 2];
@@ -975,12 +1100,15 @@ impl Processor {
             if let Some(space) = &mut stage.space {
                 space.volume(gain);
             }
+            if let Some(guard) = &mut stage.guard {
+                guard.volume(gain);
+            }
         }
     }
 
     /// Keep protection active while any part of the old effects is audible.
     pub fn pure(&self) -> bool {
-        self.applied.engine.mode == engine::Mode::Pure && !self.blending()
+        self.applied.engine.pure() && !self.blending()
     }
 
     /// Reuse both banks. If a writer holds the lock, retry next block.
@@ -1018,6 +1146,12 @@ impl Processor {
                 Stage::build(&wanted, self.sample_rate, self.volume, chain)
             };
             self.before = std::mem::replace(&mut self.stage, stage);
+            if let (Some(guard), Some(before)) = (&mut self.stage.guard, &self.before.guard) {
+                guard.follow(before);
+            }
+            if let (Some(field), Some(before)) = (&mut self.stage.field, &self.before.field) {
+                field.follow(before);
+            }
             self.since = if self.sounding { 0 } else { usize::MAX };
         }
     }
@@ -1167,7 +1301,7 @@ mod tests {
             let filters = chain_at_rate(&bands, f64::from(rate));
             let gain: f64 = filters.iter().map(|f| f.gain_db_at(1000.0)).sum();
             assert!((gain - 6.0).abs() < 0.3, "{rate} Hz, gain {gain}");
-            assert!(loudness_db(&filters).is_finite());
+            assert!(loudness_db(&filters, true).is_finite());
             let eq = shared();
             *eq.lock().unwrap() = EqSettings {
                 on: true,

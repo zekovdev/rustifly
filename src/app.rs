@@ -684,8 +684,16 @@ struct ArtistMetadataRead {
 /// Frames painted closer together than this are a burst (scrolling, an
 /// animation, a drag) rather than the window's resting pace.
 const ACCESSIBILITY_FAST: f64 = 0.013;
-/// How often a burst hands a fresh accessibility tree to the platform.
+/// The same while no screen reader runs: long enough to also cover 60 and
+/// 50 Hz displays and the word fill of the lyrics.
+const ACCESSIBILITY_FAST_RELAXED: f64 = 0.030;
+/// How often a burst hands a fresh accessibility tree to a screen reader.
 const ACCESSIBILITY_PACE: f64 = 0.050;
+/// The same while no screen reader runs. Other programs can still ask for
+/// the tree, and it is always current once the burst is over.
+const ACCESSIBILITY_RELAXED: f64 = 0.250;
+/// How long the answer whether a screen reader runs is kept, in seconds.
+const ACCESSIBILITY_ASK: f64 = 1.0;
 
 /// Keeps the accessibility tree out of every frame of a fast repaint burst.
 ///
@@ -693,7 +701,8 @@ const ACCESSIBILITY_PACE: f64 = 0.050;
 /// adapter diffs every node and walks its ancestors. While a scrolled page
 /// repaints at display rate, that costs several times more than drawing the
 /// frame itself, yet nothing reads it that often. A burst therefore hands
-/// over a tree every [`ACCESSIBILITY_PACE`]. The frame that carried a tree
+/// over a tree every [`ACCESSIBILITY_PACE`] for a screen reader and every
+/// [`ACCESSIBILITY_RELAXED`] otherwise. The frame that carried a tree
 /// skips the next pass without asking for a wake, so a window that comes to
 /// rest stays at rest; a skipped frame wakes the window only when the tree is
 /// due. Slow frames, which are most of them, keep their tree every time.
@@ -701,6 +710,14 @@ const ACCESSIBILITY_PACE: f64 = 0.050;
 /// same wherever the frames come from.
 struct AccessibilityPace {
     painted_at: Option<f64>,
+    /// Time between the two frames before this one.
+    gap: f64,
+    /// Frames closer together than this are a burst.
+    fast: f64,
+    /// Time between two trees of a burst.
+    spacing: f64,
+    /// When the system was last asked for a screen reader.
+    asked_at: Option<f64>,
     /// When the last pass that collected a tree ran.
     tree_at: Option<f64>,
     /// Whether the pass after this one collects a tree.
@@ -714,6 +731,10 @@ impl Default for AccessibilityPace {
     fn default() -> Self {
         Self {
             painted_at: None,
+            gap: f64::INFINITY,
+            fast: ACCESSIBILITY_FAST,
+            spacing: ACCESSIBILITY_PACE,
+            asked_at: None,
             tree_at: None,
             next_collects: true,
             last: AccessibilityStep::Collect,
@@ -736,6 +757,23 @@ enum AccessibilityStep {
 }
 
 impl AccessibilityPace {
+    /// Picks the pace for who may be reading. `reading` is asked at most once
+    /// every [`ACCESSIBILITY_ASK`].
+    fn follow_reader(&mut self, now: f64, reading: impl FnOnce() -> bool) {
+        if self
+            .asked_at
+            .is_some_and(|at| (0.0..ACCESSIBILITY_ASK).contains(&(now - at)))
+        {
+            return;
+        }
+        self.asked_at = Some(now);
+        (self.fast, self.spacing) = if reading() {
+            (ACCESSIBILITY_FAST, ACCESSIBILITY_PACE)
+        } else {
+            (ACCESSIBILITY_FAST_RELAXED, ACCESSIBILITY_RELAXED)
+        };
+    }
+
     /// Takes the frame clock of this painted frame and decides the next pass.
     fn step(&mut self, now: f64) -> AccessibilityStep {
         if self.painted_at == Some(now) {
@@ -753,17 +791,16 @@ impl AccessibilityPace {
         // Disabling collection on that frame would force another catch-up
         // after *every* subsequent clock tick, even on a stationary page.
         let settled = self.last == AccessibilityStep::CollectAndRepaint
-            && self
-                .tree_at
-                .is_some_and(|tree| now - tree >= 2.0 * ACCESSIBILITY_PACE);
+            && self.gap >= 2.0 * ACCESSIBILITY_PACE;
         if current {
             self.tree_at = Some(now);
         }
         // A clock that went backwards (a new run of the same window in a
         // test) starts over as a resting frame.
         let gap = self.painted_at.map_or(f64::INFINITY, |last| now - last);
-        let burst = (0.0..ACCESSIBILITY_FAST).contains(&gap);
+        let burst = (0.0..self.fast).contains(&gap);
         self.painted_at = Some(now);
+        self.gap = gap;
         if !burst || settled {
             self.next_collects = true;
             return if current {
@@ -785,14 +822,13 @@ impl AccessibilityPace {
         let next = now + gap;
         let due = self
             .tree_at
-            .is_none_or(|at| next - at >= ACCESSIBILITY_PACE - 1e-9 || next < at);
+            .is_none_or(|at| next - at >= self.spacing - 1e-9 || next < at);
         if due {
             self.next_collects = true;
             return AccessibilityStep::CollectAndRepaint;
         }
         self.next_collects = false;
-        let wait = (self.tree_at.unwrap_or(now) + ACCESSIBILITY_PACE - now)
-            .clamp(0.001, ACCESSIBILITY_PACE);
+        let wait = (self.tree_at.unwrap_or(now) + self.spacing - now).clamp(0.001, self.spacing);
         AccessibilityStep::Skip(Duration::from_secs_f64(wait))
     }
 }
@@ -1994,7 +2030,12 @@ impl App {
             .last_page
             .as_deref()
             .and_then(Page::decode)
-            .filter(|page| !matches!(page, Page::Settings | Page::Queue | Page::SoundStudio))
+            .filter(|page| {
+                !matches!(
+                    page,
+                    Page::Settings | Page::Queue | Page::SoundStudio | Page::Tune
+                )
+            })
             .unwrap_or(Page::Home);
 
         let palette = settings.fixed_palette().unwrap_or_else(Palette::dark);
@@ -5197,7 +5238,7 @@ impl App {
                     self.refresh_queue(true);
                 }
             }
-            Page::Settings | Page::SoundStudio => {}
+            Page::Settings | Page::SoundStudio | Page::Tune => {}
         }
     }
 
@@ -7742,7 +7783,7 @@ impl App {
                 }
             }
             Page::Settings => self.refresh_autostart(),
-            Page::SoundStudio => {}
+            Page::SoundStudio | Page::Tune => {}
         }
     }
 
@@ -17113,11 +17154,18 @@ impl App {
                         && (engine.parametric != old.parametric
                             || engine.focus != old.focus
                             || !old.parametric_on))
+                    || (engine.tune.on && engine.tune != old.tune)
                 {
                     self.settings.eq_on = true;
                 }
                 self.settings.audio_engine = engine;
                 self.push_eq();
+            }
+            Action::TuneSlot(index, tuning) => {
+                if let Some(slot) = self.settings.tune_slots.get_mut(index) {
+                    *slot = tuning.map(|tuning| tuning.clean());
+                    self.mark_settings_dirty();
+                }
             }
             Action::SetCorrection(id, profile) => {
                 if let Some(profile) = profile {
@@ -17142,6 +17190,7 @@ impl App {
             Action::StudioBands(bands) => {
                 self.settings.eq_bands_db =
                     bands.map(|db| db.clamp(-crate::eq::RANGE_DB, crate::eq::RANGE_DB));
+                self.settings.audio_engine.tune.on = false;
                 self.settings.eq_on = true;
                 self.push_eq();
             }
@@ -17157,6 +17206,7 @@ impl App {
             Action::SetEqBand(band, gain_db) => {
                 if let Some(slot) = self.settings.eq_bands_db.get_mut(band) {
                     *slot = gain_db.clamp(-crate::eq::RANGE_DB, crate::eq::RANGE_DB);
+                    self.settings.audio_engine.tune.on = false;
                     self.settings.eq_on = true;
                     self.push_eq();
                 }
@@ -17183,6 +17233,7 @@ impl App {
                     self.settings.eq_bands_db = preset
                         .bands_db
                         .map(|band| band.clamp(*range.start(), *range.end()));
+                    self.settings.audio_engine.tune.on = false;
                     self.settings.eq_on = true;
                     self.push_eq();
                 }
@@ -17216,6 +17267,7 @@ impl App {
             Action::ApplyEqPreset(index) => {
                 if let Some(preset) = crate::eq::PRESETS.get(index) {
                     self.settings.eq_bands_db = preset.bands_db;
+                    self.settings.audio_engine.tune.on = false;
                     self.settings.eq_on = true;
                     self.push_eq();
                 }
@@ -18193,9 +18245,14 @@ impl App {
         // planned from are never later than the ones they were drawn at: a
         // slow frame cannot leave a fade unfinished until the next one.
         let drawn_from = Instant::now();
-        // A fast repaint burst hands over an accessibility tree every
-        // ACCESSIBILITY_PACE only; see AccessibilityPace.
-        match self.accessibility.step(ctx.input(|input| input.time)) {
+        // A fast repaint burst hands over an accessibility tree now and then
+        // only; see AccessibilityPace.
+        let time = ctx.input(|input| input.time);
+        self.accessibility
+            // The tests read the tree themselves, so they count as a reader on
+            // every machine.
+            .follow_reader(time, || cfg!(test) || crate::motion::screen_reader());
+        match self.accessibility.step(time) {
             AccessibilityStep::Collect => ctx.enable_accesskit(),
             AccessibilityStep::CollectAndRepaint => {
                 ctx.enable_accesskit();
@@ -37379,6 +37436,73 @@ mod tests {
         }
     }
 
+    /// A song playing here must not keep the whole window drawing for meters
+    /// that nobody sees. With one in view it still moves, slower at rest.
+    #[test]
+    fn only_a_visible_meter_keeps_a_playing_window_drawing() {
+        let ctx = egui::Context::default();
+        let mut app = headless_app();
+        app.attach(&ctx);
+        app.auth = AuthStatus::Connected {
+            username: "alice".into(),
+        };
+        app.soloist_onboarding = crate::settings::SoloistOnboarding::Complete;
+        app.settings.sidebar_visible = false;
+        app.history = vec![Page::Search];
+        app.history_index = 0;
+        app.user = Some(User {
+            id: "alice".into(),
+            ..Default::default()
+        });
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:words".into(),
+            title: "Timed".into(),
+            duration_ms: 200_000,
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        app.local.position_ms = 1_000;
+        let mut time = 0.0;
+        let mut settled = |app: &mut App| {
+            let mut delay = Duration::MAX;
+            // Long enough for the liquid to come to rest as well.
+            for _ in 0..60 {
+                time += 0.5;
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1280.0, 800.0),
+                        )),
+                        time: Some(time),
+                        ..Default::default()
+                    },
+                    |ui| app.frame_ui(ui),
+                );
+                output.textures_delta.clear();
+                delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            }
+            delay
+        };
+        assert!(
+            app.playing_here_audibly(app.now_playing().as_ref()),
+            "the song has to play here"
+        );
+        let hidden = settled(&mut app);
+        assert!(
+            hidden > Duration::from_millis(100),
+            "nothing moves, yet the next frame is due in {hidden:?}"
+        );
+        app.lyrics_fullscreen = Some(false);
+        app.settings.lyrics_visualizer = true;
+        let shown = settled(&mut app);
+        assert!(
+            shown <= Duration::from_millis(100),
+            "the visualizer stands still: {shown:?}"
+        );
+        app.backend.shutdown();
+    }
+
     /// Timed lyrics while paused also settle with no continuous repaint loop.
     #[test]
     fn paused_synced_lyrics_do_not_repaint_continuously() {
@@ -44939,7 +45063,7 @@ mod tests {
             &ctx,
             &mut app,
             "spotify:playlist:pl0",
-            egui::pos2(124.0, 28.0),
+            egui::pos2(88.0, 28.0),
         );
         assert!(app.playing_context_shuffle());
         assert!(app.remote.is_none(), "Shuffle must not start playback");
@@ -45021,7 +45145,7 @@ mod tests {
             &ctx,
             &mut app,
             "spotify:playlist:pl0",
-            egui::pos2(124.0, 28.0),
+            egui::pos2(88.0, 28.0),
         );
         assert!(app.playing_context_shuffle());
 
@@ -45081,7 +45205,7 @@ mod tests {
             &ctx,
             &mut app,
             "spotify:playlist:pl0",
-            egui::pos2(124.0, 28.0),
+            egui::pos2(88.0, 28.0),
         );
         assert!(matches!(
             app.backend.take_remote_shuffle_requests().as_slice(),
@@ -46615,7 +46739,7 @@ mod tests {
         assert_ne!(playing_context, other_collection);
         app.open(Page::Playlist("pl0".into()));
 
-        click_collection_action(&ctx, &mut app, other_collection, egui::pos2(124.0, 28.0));
+        click_collection_action(&ctx, &mut app, other_collection, egui::pos2(88.0, 28.0));
         assert!(!app.playing_context_shuffle());
         assert_eq!(
             app.playing_context_uri().as_deref(),
@@ -51209,6 +51333,51 @@ mod tests {
         // New input still enters the regular fast-scroll schedule.
         assert_eq!(pace.step(9.504), AccessibilityStep::SkipQuiet);
         assert!(matches!(pace.step(9.508), AccessibilityStep::Skip(_)));
+    }
+
+    #[test]
+    fn accessibility_trees_are_rarer_without_a_screen_reader() {
+        use super::{ACCESSIBILITY_RELAXED, AccessibilityPace, AccessibilityStep};
+        // Trees built and the longest wait for one in two seconds of frames.
+        let run = |reading: bool, rate: f64| {
+            let mut pace = AccessibilityPace::default();
+            pace.step(0.0);
+            let (mut trees, mut last, mut longest) = (0, 0.0, 0.0_f64);
+            for i in 1..=(2.0 * rate) as u32 {
+                let now = f64::from(i) / rate;
+                pace.follow_reader(now, || reading);
+                let builds = pace.next_collects;
+                pace.step(now);
+                if builds {
+                    trees += 1;
+                    longest = longest.max(now - last);
+                    last = now;
+                }
+            }
+            (trees, longest)
+        };
+        for rate in [60.0, 144.0, 240.0] {
+            let (relaxed, wait) = run(false, rate);
+            assert!((7..=9).contains(&relaxed), "{relaxed} at {rate}");
+            assert!(wait <= ACCESSIBILITY_RELAXED + 2.0 / rate, "{wait}");
+            let (read, wait) = run(true, rate);
+            // At 60 frames a second a reader gets a tree with every frame.
+            let expected = if rate == 60.0 { 119..=120 } else { 28..=41 };
+            assert!(expected.contains(&read), "{read} at {rate}");
+            assert!(wait <= 0.05 + 2.0 / rate, "{wait}");
+        }
+        // The last frame of a burst still wakes the window for its tree.
+        let mut pace = AccessibilityPace::default();
+        pace.follow_reader(0.0, || false);
+        for i in 0..10 {
+            pace.step(f64::from(i) * 0.004);
+        }
+        assert!(matches!(pace.last, AccessibilityStep::Skip(wait)
+            if wait.as_secs_f64() <= ACCESSIBILITY_RELAXED));
+        // The system is not asked on every frame.
+        pace.follow_reader(0.5, || panic!("asked again too early"));
+        pace.follow_reader(1.0, || true);
+        assert_eq!(pace.spacing, super::ACCESSIBILITY_PACE);
     }
 
     #[test]

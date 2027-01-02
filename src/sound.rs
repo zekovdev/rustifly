@@ -45,6 +45,8 @@ pub struct AudioTap {
 pub struct Diagnostics {
     pub rate: AtomicU64,
     pub padding_ms: AtomicU64,
+    /// Whether Windows passes Pure by its own and the driver's effects.
+    pub raw: std::sync::atomic::AtomicBool,
     pub dry: AtomicU64,
     pub gaps: AtomicU64,
     pub overflow: AtomicU64,

@@ -2,7 +2,10 @@
 use super::widgets::{SliderEvent, thin_slider_at};
 use crate::{
     app::App,
-    eq::{BANDS, engine::Mode},
+    eq::{
+        BANDS,
+        engine::{Engine, Mode},
+    },
     i18n::Locale,
     listening::{Lab, PRESETS, Side},
     model::Action,
@@ -132,6 +135,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
     let compact = w < 650.;
     let sep = Stroke::new(1., p.text.gamma_multiply(0.12));
     let mode = settings.engine.mode;
+    let tune = settings.engine.tune.on;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.;
         ui.add_space(8.);
@@ -159,19 +163,25 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
         let r = block(ui, w, 32.);
         let mut row = area(ui, r, "mode", false);
         for m in [Mode::Pure, Mode::Studio, Mode::Immersive] {
-            if theme::tab_button(&mut row, None, mode_name(m), mode == m).clicked() && m != mode {
+            if theme::tab_button(&mut row, None, mode_name(m), !tune && mode == m).clicked()
+                && (tune || m != mode)
+            {
                 let mut engine = settings.engine;
                 engine.mode = m;
+                engine.tune.on = false;
                 app.actions.push(Action::SetAudioEngine(Box::new(engine)));
             }
         }
-        let reset = if w < 420. {
+        if theme::tab_button(&mut row, None, super::tune::TITLE, tune).clicked() {
+            app.actions.push(Action::Open(crate::model::Page::Tune));
+        }
+        let reset = if w < 560. {
             ui.add_space(6.);
             block(ui, w, 32.)
         } else {
             r
         };
-        sound_reset(app, &mut area(ui, reset, "reset-sound", w >= 420.));
+        sound_reset(app, &mut area(ui, reset, "reset-sound", w >= 560.));
         if l.measuring {
             measurement(ui, w, &p, &mut l, de)
         }
@@ -286,8 +296,10 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
             p.text.gamma_multiply(if p.dark { 0.063 } else { 0.05 }),
         );
         let body = r.shrink2(vec2(if compact { 12. } else { 26. }, 22.));
-        let pure = mode == Mode::Pure;
-        let name = if pure {
+        let pure = tune || mode == Mode::Pure;
+        let name = if tune {
+            super::tune::TITLE
+        } else if pure {
             if de { "EQ umgangen" } else { "EQ bypassed" }
         } else {
             "Equalizer"
@@ -354,7 +366,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
             ui.painter().vline(x - 32., both.y_range(), sep);
             (both.with_max_x(x - 45.), both.with_min_x(x))
         };
-        compare(ui, left, &p, &mut l, mode, de);
+        compare(ui, left, &p, &mut l, settings.engine, de);
         meter(ui, right, &p, &l, de);
         ui.add_space(18.);
         let next = block(ui, w, 34.);
@@ -384,7 +396,7 @@ fn side_button(ui: &mut Ui, label: &str, chosen: bool) -> egui::Response {
     )
 }
 
-fn compare(ui: &mut Ui, r: Rect, p: &Palette, l: &mut Lab, mode: Mode, de: bool) {
+fn compare(ui: &mut Ui, r: Rect, p: &Palette, l: &mut Lab, engine: Engine, de: bool) {
     ui.painter().text(
         r.left_top(),
         Align2::LEFT_TOP,
@@ -409,12 +421,14 @@ fn compare(ui: &mut Ui, r: Rect, p: &Palette, l: &mut Lab, mode: Mode, de: bool)
     } else {
         "Blind test"
     };
-    let b = format!("B · {}", mode_name(mode));
+    let b = if engine.tune.on {
+        "B · Tune".to_owned()
+    } else {
+        format!("B · {}", mode_name(engine.mode))
+    };
     for (side, name) in [(Side::A, "A · Original"), (Side::B, &b), (Side::X, blind)] {
         let enabled = side != Side::X
-            || l.ready()
-                && mode != Mode::Pure
-                && l.clip.as_ref().is_some_and(|pair| pair.different);
+            || l.ready() && !engine.pure() && l.clip.as_ref().is_some_and(|pair| pair.different);
         if row
             .add_enabled_ui(enabled, |ui| side_button(ui, name, side == l.side))
             .inner

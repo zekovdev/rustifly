@@ -25,12 +25,7 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
         app.ensure_loaded(Page::NewReleases);
     }
     ui.add_space(12.0);
-    theme::text(
-        ui,
-        gettext(locale, "New releases"),
-        theme::bold(30.0),
-        palette.text,
-    );
+    theme::page_title(ui, &palette, &gettext(locale, "New releases"));
     ui.add_space(4.0);
     theme::text(
         ui,
@@ -105,7 +100,8 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
             .filter(|a| !previous.is_empty() && !previous.contains(&a.id));
         let n = new.clone().count();
         if n > 0 {
-            ui.collapsing(
+            crate::theme::disclosure(
+                ui,
                 format!(
                     "{} · {n}",
                     if de {

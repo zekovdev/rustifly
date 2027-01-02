@@ -1,7 +1,7 @@
-//! The dock: the places to go, in a slim column on the window itself. A
-//! short bar at the edge glides to the place that is open.
+//! The dock: the places to go, in a slim column on the window itself. The
+//! place that is open sits on a surface; a shown panel only lights its icon.
 
-use egui::{Align, Layout, Margin, Rect, Sense, Vec2, pos2, vec2};
+use egui::{Align, Layout, Margin, Sense, Vec2, vec2};
 
 use crate::api::models::pick_image;
 use crate::app::App;
@@ -16,8 +16,6 @@ const BUTTON: f32 = 44.0;
 const SPACING: f32 = 6.0;
 const ICON: f32 = 20.0;
 const AVATAR: f32 = 36.0;
-/// How long the bar takes from one place to the next.
-const GLIDE_SECONDS: f32 = 0.32;
 /// The account menu's width inside its hairline edge.
 const ACCOUNT_MENU_WIDTH: f32 = 228.0;
 
@@ -39,9 +37,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .frame(super::sheet_frame(inner, true, false))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, SPACING);
-            let mut open = None;
             ui.with_layout(Layout::top_down(Align::Center), |ui| {
-                places(app, ui, &palette, &mut open);
+                places(app, ui, &palette);
                 if !app.settings.sidebar_visible {
                     covers(app, ui, &palette);
                 }
@@ -50,13 +47,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 egui::UiBuilder::new()
                     .max_rect(ui.max_rect())
                     .layout(Layout::bottom_up(Align::Center)),
-                |ui| tools(app, ui, &palette, &mut open),
+                |ui| tools(app, ui, &palette),
             );
-            bar(ui, &palette, open);
         });
 }
 
-fn places(app: &mut App, ui: &mut egui::Ui, palette: &Palette, open: &mut Option<Rect>) {
+fn places(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let locale = app.locale;
     if ui.available_height() > 440.0 {
         let (rect, _) = ui.allocate_exact_size(vec2(BUTTON, 40.0), Sense::hover());
@@ -68,7 +64,7 @@ fn places(app: &mut App, ui: &mut egui::Ui, palette: &Palette, open: &mut Option
         (Icon::Search, gettext(locale, "Search"), Page::Search),
     ] {
         let here = app.page() == &target;
-        if place(ui, palette, icon, &label, here, open).clicked() {
+        if place(ui, palette, icon, &label, here).clicked() {
             app.actions.push(if target == Page::Search {
                 Action::FocusSearch
             } else {
@@ -95,27 +91,23 @@ fn places(app: &mut App, ui: &mut egui::Ui, palette: &Palette, open: &mut Option
     }
 }
 
-fn tools(app: &mut App, ui: &mut egui::Ui, palette: &Palette, open: &mut Option<Rect>) {
+fn tools(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let locale = app.locale;
     account(app, ui, palette);
     ui.add_space(4.0);
     let here = *app.page() == Page::Settings;
-    if place(
-        ui,
-        palette,
-        Icon::Settings,
-        &gettext(locale, "Settings"),
-        here,
-        open,
-    )
-    .clicked()
-    {
+    let label = gettext(locale, "Settings");
+    if place(ui, palette, Icon::Settings, &label, here).clicked() {
         app.actions.push(Action::Open(Page::Settings));
     }
     if tool(
         ui,
         palette,
-        Icon::Users,
+        if app.show_friends_panel {
+            Icon::UsersActive
+        } else {
+            Icon::Users
+        },
         &gettext(locale, "Listening activity"),
         app.show_friends_panel,
     )
@@ -123,7 +115,7 @@ fn tools(app: &mut App, ui: &mut egui::Ui, palette: &Palette, open: &mut Option<
     {
         app.actions.push(Action::ToggleFriendsPanel);
     }
-    if tool(
+    if place(
         ui,
         palette,
         Icon::AudioLines,
@@ -134,40 +126,36 @@ fn tools(app: &mut App, ui: &mut egui::Ui, palette: &Palette, open: &mut Option<
     {
         app.actions.push(Action::Open(Page::SoundStudio));
     }
+    if place(
+        ui,
+        palette,
+        Icon::Sliders,
+        super::tune::TITLE,
+        *app.page() == Page::Tune,
+    )
+    .clicked()
+    {
+        app.actions.push(Action::Open(Page::Tune));
+    }
 }
 
-/// A page's button.
+/// A page's button, on a surface while the page is open.
 fn place(
     ui: &mut egui::Ui,
     palette: &Palette,
     icon: Icon,
     label: &str,
     here: bool,
-    open: &mut Option<Rect>,
 ) -> egui::Response {
-    let color = if here {
-        palette.text
-    } else {
-        palette.secondary
-    };
-    let icon = if here && matches!(icon, Icon::House) {
-        Icon::HouseActive
-    } else {
-        icon
-    };
-    let response = button(ui, palette, icon, label, here, color);
-    if here {
-        *open = Some(response.rect);
-    }
-    response
-}
-
-/// A panel's switch, on a surface while its panel is shown.
-fn tool(ui: &mut egui::Ui, palette: &Palette, icon: Icon, label: &str, on: bool) -> egui::Response {
     let below = ui.painter().add(egui::Shape::Noop);
-    let color = if on { palette.text } else { palette.secondary };
-    let response = button(ui, palette, icon, label, on, color);
-    let shown = ui.ctx().animate_bool(response.id.with("dock-on"), on);
+    let icon = match icon {
+        Icon::House if here => Icon::HouseActive,
+        Icon::Search if here => Icon::SearchActive,
+        Icon::Settings if here => Icon::SettingsActive,
+        icon => icon,
+    };
+    let response = tool(ui, palette, icon, label, here);
+    let shown = ui.ctx().animate_bool(response.id.with("dock-here"), here);
     if shown > 0.0 {
         ui.painter().set(
             below,
@@ -179,6 +167,12 @@ fn tool(ui: &mut egui::Ui, palette: &Palette, icon: Icon, label: &str, on: bool)
         );
     }
     response
+}
+
+/// A panel's switch, bright while its panel is shown.
+fn tool(ui: &mut egui::Ui, palette: &Palette, icon: Icon, label: &str, on: bool) -> egui::Response {
+    let color = if on { palette.text } else { palette.secondary };
+    button(ui, palette, icon, label, on, color)
 }
 
 fn button(
@@ -217,27 +211,6 @@ fn button(
     }
     theme::focus_ring(ui, &response);
     response.on_hover_text(label)
-}
-
-/// The bar beside the open page's icon, drawn out while it travels.
-fn bar(ui: &egui::Ui, palette: &Palette, open: Option<Rect>) {
-    let id = egui::Id::unique("dock-bar");
-    let Some(open) = open else {
-        ui.ctx().data_mut(|data| {
-            data.remove::<(f32, f32, f64)>(id);
-        });
-        return;
-    };
-    let y = crate::motion::glide(ui.ctx(), id, open.center().y, GLIDE_SECONDS);
-    let away = ((open.center().y - y).abs() / 40.0).min(1.0);
-    let left = ui.ctx().content_rect().left();
-    let rect = Rect::from_min_max(
-        pos2(left, y - 9.0 - 9.0 * away),
-        pos2(left + 3.0, y + 9.0 + 9.0 * away),
-    );
-    ui.painter()
-        .with_clip_rect(ui.ctx().content_rect())
-        .rect_filled(rect, 1.5, palette.text);
 }
 
 /// The avatar and its menu, which opens beside the dock.
@@ -386,7 +359,7 @@ fn capitalize(text: &str) -> String {
 
 /// The collapsed library uses the free strip above the permanent tools.
 fn covers(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
-    let height = ui.available_height() - 4. * (BUTTON + SPACING) - 18.;
+    let height = ui.available_height() - 5. * (BUTTON + SPACING) - 18.;
     if height < BUTTON {
         return;
     }
@@ -454,24 +427,20 @@ fn covers(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                 let fade = ui
                     .ctx()
                     .animate_bool(hit.id, hit.hovered() || hit.has_focus());
-                let area = rect.shrink(3. - fade * 2.);
-                if index <= 1 || folder.is_some() {
-                    ui.painter().rect_filled(
-                        area,
-                        9.,
-                        if index == 0 {
-                            p.accent.gamma_multiply(0.23)
-                        } else {
-                            p.text.gamma_multiply(0.1)
-                        },
-                    );
-                    theme::paint_icon(
-                        ui,
-                        icon,
-                        area,
-                        18. + fade * 2.,
-                        if index == 0 { p.accent } else { p.text },
-                    );
+                let area = if here {
+                    ui.painter()
+                        .rect_filled(rect, crate::look::CORNER, p.surface_active);
+                    rect.shrink(6. - fade)
+                } else {
+                    rect.shrink(3. - fade * 2.)
+                };
+                if index == 0 {
+                    // The same sphere as in the open library.
+                    super::radio::dj_cover(app, ui, area, 9.);
+                } else if index == 1 || folder.is_some() {
+                    ui.painter()
+                        .rect_filled(area, 9., p.text.gamma_multiply(0.1));
+                    theme::paint_icon(ui, icon, area, 18. + fade * 2., p.text);
                 } else {
                     super::widgets::paint_cover_with_thumbnail(
                         ui,
@@ -488,14 +457,6 @@ fn covers(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                     );
                 }
                 theme::focus_ring(ui, &hit);
-                if here {
-                    ui.painter().rect_stroke(
-                        rect,
-                        10.,
-                        egui::Stroke::new(1.5, p.accent),
-                        egui::StrokeKind::Inside,
-                    );
-                }
                 if hit.clicked() {
                     go = Some(match index {
                         0 => Action::PlayDj,

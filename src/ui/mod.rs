@@ -31,6 +31,7 @@ pub mod sidebar;
 mod soloist;
 pub(crate) mod studio;
 pub mod topbar;
+mod tune;
 mod update;
 pub mod widgets;
 use egui::{Align2, Color32, Context, CornerRadius, Frame, Id, Margin, Rect, Stroke, vec2};
@@ -185,7 +186,7 @@ fn page_wash(app: &mut App, ctx: &Context) -> Option<crate::liquid::Wash> {
     let page = app.page();
     let overview = matches!(
         page,
-        Page::Home | Page::Search | Page::Settings | Page::SoundStudio | Page::Queue
+        Page::Home | Page::Search | Page::Settings | Page::SoundStudio | Page::Tune | Page::Queue
     );
     // Countdown pages own their hero gradient.
     let countdown = matches!(page, Page::Album(id)
@@ -569,6 +570,7 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                                 Page::Queue => queue::page(app, ui),
                                 Page::Settings => settings::show(app, ui),
                                 Page::SoundStudio => listening::show(app, ui),
+                                Page::Tune => tune::show(app, ui),
                             }
                         });
                     });

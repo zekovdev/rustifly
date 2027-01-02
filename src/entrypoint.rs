@@ -703,11 +703,21 @@ pub(crate) fn run() -> eframe::Result<()> {
         let options = {
             let options =
                 native_options(shot.is_some() && demo_inner.is_none(), demo_inner, geometry);
-            if demo {
+            let mut options = if demo {
                 demo_native_options(options, demo_storage.clone())
             } else {
                 options
+            };
+            // A capture draws where no monitor shows it, so it neither
+            // covers the desktop nor takes the keyboard.
+            if shot.is_some() {
+                options.viewport = options
+                    .viewport
+                    .with_position([-20000.0, -20000.0])
+                    .with_active(false)
+                    .with_taskbar(false);
             }
+            options
         };
         #[cfg(not(feature = "demo"))]
         let options = native_options(false, None, geometry);
@@ -768,6 +778,9 @@ pub(crate) fn run() -> eframe::Result<()> {
             };
             Ok(Box::new(Shell {
                 app,
+                #[cfg(feature = "demo")]
+                recovery_checked: creator_shot.is_some(),
+                #[cfg(not(feature = "demo"))]
                 recovery_checked: false,
                 #[cfg(windows)]
                 thumbbar,

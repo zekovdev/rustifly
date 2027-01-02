@@ -25,6 +25,7 @@
 #include <atomic>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 using namespace Microsoft::WRL;
@@ -82,6 +83,7 @@ struct Worker {
     HANDLE wake;
     bool stopped() const { return (control(context) & 1) != 0; }
     bool playing() const { return (control(context) & 3) == 2; }
+    bool pure() const { return (control(context) & 4) != 0; }
 };
 
 WAVEFORMATEXTENSIBLE float_format(DWORD rate, WORD channels, DWORD mask) {
@@ -297,15 +299,36 @@ struct Output {
     bool running = false;
     bool dry = false, short_write = false;
     UINT32 queued = 0;
-    Output(const Device &device, const GUID *session) {
-        check(device.device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client));
-        auto format = float_format(device.rate, 2, 3);
-        check(client->Initialize(AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY | AUDCLNT_STREAMFLAGS_NOPERSIST,
-            1200000, 0, &format.Format, session));
+    // Asked for, and granted: not every device takes a raw stream.
+    const bool wanted;
+    bool raw = false;
+    Output(const Device &device, const GUID *session, bool pure = false) : wanted(pure) {
+        raw = pure && open(device, session, true);
+        if (!raw) open(device, session, false);
         check(client->GetService(IID_PPV_ARGS(&buffer)));
         check(client->GetBufferSize(&size));
         cushion = std::min(size / 2, static_cast<UINT32>(device.rate / 40));
+    }
+    // A raw stream passes by the sound effects of Windows and the driver.
+    // Returns false when the device refuses one; an ordinary stream throws.
+    bool open(const Device &device, const GUID *session, bool bypass) {
+        client.Reset();
+        check(device.device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client));
+        if (bypass) {
+            ComPtr<IAudioClient2> modern;
+            AudioClientProperties properties{};
+            properties.cbSize = sizeof(properties);
+            properties.eCategory = AudioCategory_Other;
+            properties.Options = AUDCLNT_STREAMOPTIONS_RAW;
+            if (FAILED(client.As(&modern)) || FAILED(modern->SetClientProperties(&properties))) return false;
+        }
+        auto format = float_format(device.rate, 2, 3);
+        const HRESULT opened = client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY | AUDCLNT_STREAMFLAGS_NOPERSIST,
+            1200000, 0, &format.Format, session);
+        if (bypass && FAILED(opened)) return false;
+        check(opened);
+        return true;
     }
     ~Output() { if (client) client->Stop(); }
     void silence(UINT32 frames) {
@@ -458,7 +481,13 @@ void stand_by(uint32_t pid, const Worker &worker) {
 // when the child has moved to another device.
 void route(uint32_t pid, const Outputs &outputs, const Device &device, const Law &law, const Worker &worker, const Changes &changes, Process process, Event event, bool &routed) {
     Capture capture(pid, device, worker);
-    Output output(device, nullptr);
+    std::optional<Output> output;
+    const auto connect = [&](bool pure) {
+        output.reset();
+        output.emplace(device, nullptr, pure);
+        event(worker.context, output->raw ? 9 : 8);
+    };
+    connect(worker.pure());
     Makeup makeup;
     std::vector<float> samples;
     bool playing = false, quiet = false;
@@ -467,7 +496,7 @@ void route(uint32_t pid, const Outputs &outputs, const Device &device, const Law
         const bool wanted = worker.playing();
         if (wanted != playing) {
             if (wanted) check(capture.client->Start());
-            else { capture.rest(samples); output.rest(); event(worker.context, 2); }
+            else { capture.rest(samples); output->rest(); event(worker.context, 2); }
             playing = wanted;
             looked = 0;
         }
@@ -505,10 +534,12 @@ void route(uint32_t pid, const Outputs &outputs, const Device &device, const Law
             // A pause may have arrived inside the callback. Let rest()
             // discard the backlog before submitting anything else.
             if (!worker.playing()) break;
-            output.play(samples);
-            if (output.dry) event(worker.context, 6);
-            if (output.short_write) event(worker.context, 7);
-            event(worker.context, 1000u + output.queued * 1000u / device.rate);
+            // Pure has been turned on or off: the stream is opened anew.
+            if (worker.pure() != output->wanted) connect(worker.pure());
+            output->play(samples);
+            if (output->dry) event(worker.context, 6);
+            if (output->short_write) event(worker.context, 7);
+            event(worker.context, 1000u + output->queued * 1000u / device.rate);
             if (sounding) { routed = true; event(worker.context, 1); }
         }
     }

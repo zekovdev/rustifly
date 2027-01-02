@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use egui::{CornerRadius, Rect, Sense, Vec2, pos2, vec2};
+use egui::{Rect, Sense, Vec2, pos2, vec2};
 
 use crate::api::models::{Episode, PlayableItem, Playlist, Show, pick_image};
 use crate::app::App;
@@ -47,9 +47,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     } else {
         34.0
     };
-    theme::text(ui, greeting.as_ref(), theme::bold(size), palette.text);
-    ui.add_space(if short { 4.0 } else { 8.0 });
-    let part = parts(app, ui);
+    // One line for both where there is room, so the music starts higher.
+    let part = if ui.available_width() >= 760.0 {
+        ui.horizontal(|ui| {
+            theme::text(ui, greeting.as_ref(), theme::bold(size), palette.text);
+            ui.add_space(20.0);
+            parts(app, ui)
+        })
+        .inner
+    } else {
+        theme::text(ui, greeting.as_ref(), theme::bold(size), palette.text);
+        ui.add_space(if short { 4.0 } else { 8.0 });
+        parts(app, ui)
+    };
     ui.add_space(if short { 8.0 } else { 14.0 });
     // Another part's shelves come up softly instead of jumping in.
     let came = crate::motion::entrance(ui.ctx(), egui::Id::unique(("home-part", part)), 0.28);
@@ -69,7 +79,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             match id {
                 0 => {
                     recent = quick_access(app, ui);
-                    ui.add_space(16.0);
+                    ui.add_space(28.0);
                 }
                 1 if app.settings.home.made_for_you.visible => {
                     layout.draw(ui, "mixes", shelf_key(&app.home.made_for_you), |ui| {
@@ -78,7 +88,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     layout.draw(ui, "top-mixes", shelf_key(&app.home.top_mixes), |ui| {
                         top_mixes(app, ui)
                     });
-                    local_mix(app, ui);
+                    if local_mix(app, ui) {
+                        ui.add_space(12.0);
+                    }
                 }
                 2 => layout.draw(ui, "releases", shelf_key(&app.home.new_releases), |ui| {
                     new_releases(app, ui)
@@ -205,22 +217,22 @@ fn parts(app: &App, ui: &mut egui::Ui) -> Part {
     part
 }
 
-struct Tile {
-    image: Option<String>,
-    name: String,
-    page: Page,
-    uri: Option<String>,
-    liked: bool,
-    owned_playlist: bool,
+pub(super) struct Tile {
+    pub image: Option<String>,
+    pub name: String,
+    pub page: Page,
+    pub uri: Option<String>,
+    pub liked: bool,
+    pub owned_playlist: bool,
     /// A song played on its own, which the tile plays and whose menu it
     /// offers, rather than a playlist, album or artist.
-    song: Option<TileSong>,
+    pub song: Option<TileSong>,
 }
 
 /// Tiles are built and painted in the same pass. Keep just the source
 /// index until a menu actually needs an owned track.
 #[derive(Clone, Copy)]
-enum TileSong {
+pub(super) enum TileSong {
     Recent(usize),
     Recommendation(usize),
 }
@@ -235,14 +247,13 @@ impl TileSong {
 }
 
 /// The height of a quick-access tile, and so the side of its cover.
-const TILE_HEIGHT: f32 = 72.0;
-const TILE_GAP: f32 = 8.0;
+pub(super) const TILE_HEIGHT: f32 = 72.0;
+pub(super) const TILE_GAP: f32 = 8.0;
 /// The space between a tile's edge and its cover.
 const TILE_INSET: f32 = 6.0;
-/// How many quick-access tiles Home shows: the last thing played, large,
-/// and two columns of three beside it.
-const TILES: usize = 10;
-const TILE_ROWS: usize = 3;
+/// How many quick-access tiles Home knows: one across the page and two rows
+/// of up to five below it.
+const TILES: usize = 11;
 /// The narrowest page that has room for the large one.
 const FEATURE_MIN: f32 = 640.0;
 
@@ -255,7 +266,7 @@ fn quick_access_tiles(app: &App) -> Vec<Tile> {
     tiles_with_art(app, TILE_HEIGHT, TILES)
 }
 
-fn tiles_with_art(app: &App, width: f32, count: usize) -> Vec<Tile> {
+pub(super) fn tiles_with_art(app: &App, width: f32, count: usize) -> Vec<Tile> {
     let tile_art = app.art_px(width);
     let collection = app
         .user
@@ -392,7 +403,7 @@ fn tiles_with_art(app: &App, width: f32, count: usize) -> Vec<Tile> {
     tiles
 }
 
-fn quick_access_columns(width: f32) -> usize {
+pub(super) fn quick_access_columns(width: f32) -> usize {
     if width >= 4.0 * 216.0 + 3.0 * TILE_GAP {
         4
     } else if width >= 2.0 * 200.0 + TILE_GAP {
@@ -409,7 +420,7 @@ fn spotlight(app: &App, ui: &egui::Ui, rect: Rect) -> Option<Tile> {
         return None;
     }
     let tracks = app.home.recommendations.get()?;
-    let px = app.art_px(rect.width());
+    let px = app.art_px(rect.height());
     // At most twelve choices. Keep the ranking on the stack, using the
     // source index both for lookup and to preserve the order of ties.
     let mut ranked = [(0usize, false, std::cmp::Reverse(0usize)); 12];
@@ -504,7 +515,12 @@ fn spotlight(app: &App, ui: &egui::Ui, rect: Rect) -> Option<Tile> {
         if warm {
             let next = candidates[slot.wrapping_add(1) % candidates.len()].0;
             if let Some(url) = tracks[next].image(px) {
-                let _ = widgets::cover_copy(ui, url, rect.size(), Some(app.backend.art()));
+                let _ = widgets::cover_copy(
+                    ui,
+                    url,
+                    Vec2::splat(hero_cover(rect)),
+                    Some(app.backend.art()),
+                );
             }
         }
         let deadline = if warm { 24.0 } else { 22.0 };
@@ -514,6 +530,13 @@ fn spotlight(app: &App, ui: &egui::Ui, rect: Rect) -> Option<Tile> {
             ));
     }
     ui.data_mut(|d| *d.get_temp_mut_or(id, (slot, since)) = (slot, since));
+    // What the picks beside it offer, each with the turn that leads to it.
+    let mut after = NextPicks::default();
+    for step in 1..candidates.len().min(after.len() + 1) {
+        let turn = slot.wrapping_add(step);
+        after[step - 1] = Some((turn, candidates[turn % candidates.len()].0));
+    }
+    ui.data_mut(|d| d.insert_temp(id.with("next"), after));
     let index = candidates[slot % candidates.len()].0;
     let track = &tracks[index];
     Some(Tile {
@@ -532,7 +555,7 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) -> Vec<Page> {
     use crate::studio::HomeView;
     match app.studio.home_view {
         HomeView::Focus => {
-            let height = (ui.ctx().content_rect().width() * 0.25).clamp(250., 390.);
+            let height = (ui.ctx().content_rect().height() * 0.42).clamp(220., 420.);
             let size = vec2(available, height);
             let bounds = Rect::from_min_size(ui.cursor().min, size);
             if let Some(feature) =
@@ -576,38 +599,152 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) -> Vec<Page> {
         tile_rows(app, ui, &tiles, columns, size(columns, available));
         return tiles.into_iter().map(|t| t.page).collect();
     }
-    let height = TILE_ROWS as f32 * tile_height + (TILE_ROWS as f32 - 1.0) * TILE_GAP;
-    let feature = (available * 0.46).clamp(264.0, 650.0);
-    let bounds = Rect::from_min_size(ui.cursor().min, vec2(feature, height));
-    let featured = spotlight(app, ui, bounds);
+    let height = (ui.ctx().content_rect().height() * 0.28).clamp(190.0, 300.0);
+    let bounds = Rect::from_min_size(ui.cursor().min, vec2(available, height));
     // The same tile, with a picture large enough for its place.
-    if let Some(pick) = featured {
+    if let Some(pick) = spotlight(app, ui, bounds) {
         tiles.retain(|t| t.uri != pick.uri);
         tiles.insert(0, pick);
-    } else if let Some(first) = tiles_with_art(app, feature, 1).pop() {
+    } else if let Some(first) = tiles_with_art(app, height, 1).pop() {
         tiles[0] = first;
     }
-    let mut visible = 1;
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 16.0;
-        tile(app, ui, &tiles[0], vec2(feature, height), true);
-        ui.vertical(|ui| {
-            let room = ui.available_width();
-            // A third column where two would be mostly empty.
-            let columns = if room >= 840.0 {
-                3
-            } else {
-                quick_access_columns(room).min(2)
-            };
-            let shown = (columns * TILE_ROWS + 1).min(tiles.len());
-            visible = shown;
-            tile_rows(app, ui, &tiles[1..shown], columns, size(columns, room));
-        });
-    });
-    tiles.into_iter().take(visible).map(|t| t.page).collect()
+    tile(app, ui, &tiles[0], vec2(available, height), true);
+    ui.add_space(12.0);
+    let columns = if available >= 1500.0 {
+        5
+    } else {
+        quick_access_columns(available)
+    };
+    let rows = if columns > 2 { 2 } else { 3 };
+    // Never a row left half empty, unless it is the only one.
+    let others = (tiles.len() - 1).min(columns * rows);
+    let shown = if others > columns {
+        others - others % columns
+    } else {
+        others
+    } + 1;
+    tile_rows(app, ui, &tiles[1..shown], columns, size(columns, available));
+    tiles.into_iter().take(shown).map(|t| t.page).collect()
 }
 
-fn tile_rows(app: &mut App, ui: &mut egui::Ui, tiles: &[Tile], columns: usize, size: Vec2) {
+/// The songs offered beside the featured one: the turn that brings each up,
+/// and its place among the recommendations.
+type NextPicks = [Option<(usize, usize)>; 3];
+
+/// The side of the whole cover on the featured card.
+fn hero_cover(card: Rect) -> f32 {
+    card.height() - 2.0 * HERO_INSET
+}
+
+const HERO_INSET: f32 = 20.0;
+/// The narrowest card that also has room for the songs that come next.
+const HERO_NEXT_MIN: f32 = 980.0;
+const HERO_NEXT_WIDTH: f32 = 300.0;
+
+/// The featured card's ground: the cover's own colours, softened and dark
+/// enough for white words.
+fn hero_ground(app: &mut App, ui: &egui::Ui, image: Option<&str>, rect: Rect, corner: f32) {
+    let base = egui::Color32::from_gray(26);
+    let tint = app.tint_for(image);
+    let ground = tint.map_or(base, |tint| {
+        super::blend(base, tint.lerp_to_gamma(egui::Color32::BLACK, 0.25), 0.62)
+    });
+    ui.painter().rect_filled(rect, corner, ground);
+    let art = app.backend.art().clone();
+    let Some(soft) = image.and_then(|url| app.softened_covers.texture(ui.ctx(), &art, url)) else {
+        return;
+    };
+    // A band through the cover's middle, in the card's own proportions.
+    let band = (rect.height() / rect.width()).min(1.0) / 2.0;
+    egui::Image::from_texture((soft.id(), rect.size()))
+        .uv(Rect::from_min_max(
+            pos2(0.0, 0.5 - band),
+            pos2(1.0, 0.5 + band),
+        ))
+        .corner_radius(corner)
+        .tint(egui::Color32::from_gray(255))
+        .paint_at(ui, rect);
+    ui.painter()
+        .rect_filled(rect, corner, ground.gamma_multiply(0.74));
+}
+
+/// The songs that come after the featured one. Picking one brings it up.
+fn hero_next(app: &App, ui: &mut egui::Ui, card: Rect) {
+    let id = egui::Id::unique("home-spotlight");
+    let Some(next) = ui.data(|d| d.get_temp::<NextPicks>(id.with("next"))) else {
+        return;
+    };
+    let Some(tracks) = app.home.recommendations.get() else {
+        return;
+    };
+    const GAP: f32 = 6.0;
+    let inner = card.shrink(HERO_INSET - 6.0);
+    let height = ((inner.height() - 2.0 * GAP) / 3.0).min(76.0);
+    let shown = next.iter().flatten().count();
+    let mut top = card.center().y - (shown as f32 * (height + GAP) - GAP) / 2.0;
+    for (turn, index) in next.into_iter().flatten() {
+        let Some(track) = tracks.get(index) else {
+            continue;
+        };
+        let row = Rect::from_min_size(
+            pos2(inner.right() - HERO_NEXT_WIDTH, top),
+            vec2(HERO_NEXT_WIDTH, height),
+        );
+        top += height + GAP;
+        let response = ui.interact(row, id.with(("pick", &track.uri)), Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), track.name.as_str())
+        });
+        theme::focus_ring(ui, &response);
+        let over = ui.ctx().animate_bool(response.id, response.hovered());
+        if over > 0.0 {
+            ui.painter()
+                .rect_filled(row, 8.0, egui::Color32::WHITE.gamma_multiply(0.12 * over));
+        }
+        let side = height - 12.0;
+        let cover = Rect::from_min_size(row.min + Vec2::splat(6.0), Vec2::splat(side));
+        widgets::paint_cover(
+            ui,
+            &app.palette,
+            track.image(app.art_px(side)),
+            cover,
+            5.0,
+            Icon::Music,
+            Some(app.backend.art()),
+        );
+        let (left, right) = (cover.right() + 12.0, row.right() - 10.0);
+        for (y, words, font, ink) in [
+            (-9.5, track.name.clone(), theme::semibold(14.0), 255),
+            (9.5, track.artist_names(), theme::regular(13.0), 190),
+        ] {
+            crate::bidi::paint_line(
+                ui.painter(),
+                left,
+                right,
+                row.center().y + y,
+                &words,
+                font,
+                egui::Color32::from_white_alpha(ink),
+            );
+        }
+        if response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            let now = ui.input(|i| i.time);
+            ui.data_mut(|d| d.insert_temp(id, (turn, now)));
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+pub(super) fn tile_rows(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    tiles: &[Tile],
+    columns: usize,
+    size: Vec2,
+) {
     ui.spacing_mut().item_spacing = Vec2::splat(TILE_GAP);
     for row in tiles.chunks(columns) {
         ui.horizontal(|ui| {
@@ -618,8 +755,8 @@ fn tile_rows(app: &mut App, ui: &mut egui::Ui, tiles: &[Tile], columns: usize, s
     }
 }
 
-/// One thing to go back to: a row with its cover, or, as `feature`, its
-/// picture filling the place, with its name over the picture's foot.
+/// One thing to go back to: a row with its cover, or, as `feature`, a card
+/// across the page in the colours of its whole cover.
 fn tile(app: &mut App, ui: &mut egui::Ui, tile: &Tile, size: Vec2, feature: bool) {
     let palette = app.palette;
     let Tile {
@@ -653,6 +790,10 @@ fn tile(app: &mut App, ui: &mut egui::Ui, tile: &Tile, size: Vec2, feature: bool
             uri.is_some() && app.playing_context().as_deref() == uri.as_deref()
         };
         let playing_here = context_here && app.believed_playing();
+        if feature {
+            let corner = (palette.material().cover_radius * 1.5).round();
+            hero_ground(app, ui, image.as_deref(), rect, corner);
+        }
         let picture = |ui: &egui::Ui, at: Rect, radius: f32| {
             if *liked {
                 super::sidebar::liked_cover(ui, at, radius);
@@ -672,16 +813,15 @@ fn tile(app: &mut App, ui: &mut egui::Ui, tile: &Tile, size: Vec2, feature: bool
                 );
             }
         };
-        let (text_rect, button, text, font) = if feature {
-            // Only the painting moves. The original tile owns the pointer,
-            // including when it crosses the play button.
-            let rest_size = rect.size();
-            let rect = widgets::lifted_card(rect, hover);
-            let corner = (palette.material().cover_radius * 1.25).round();
-            let edge = corner as u8;
-            widgets::paint_shadow(ui, &palette, rect, corner);
+        let (text_rect, button, text, font, lines) = if feature {
+            let side = hero_cover(rect);
+            let rest = Rect::from_min_size(rect.min + Vec2::splat(HERO_INSET), Vec2::splat(side));
+            // Only the painting moves. The card owns the pointer.
+            let cover = widgets::lifted_card(rest, hover);
+            let edge = palette.material().cover_radius;
+            widgets::paint_shadow(ui, &palette.skin.palette(true), cover, edge);
             if *liked {
-                picture(ui, rect, corner);
+                picture(ui, cover, edge);
             } else {
                 widgets::playing_cover_sized(
                     ui,
@@ -689,72 +829,93 @@ fn tile(app: &mut App, ui: &mut egui::Ui, tile: &Tile, size: Vec2, feature: bool
                     app.backend.art(),
                     "home-feature",
                     image.as_deref(),
-                    (rect, rest_size),
-                    corner,
+                    (cover, rest.size()),
+                    edge,
                 );
             }
-            // Two sheets of shade, so the words read on any picture.
-            let foot = Rect::from_min_max(pos2(rect.left(), rect.bottom() - corner), rect.max);
-            let shade = |alpha: u8| egui::Color32::from_rgba_unmultiplied(8, 6, 12, alpha);
-            widgets::paint_vertical_gradient(
-                ui,
-                Rect::from_min_max(pos2(rect.left(), rect.center().y - 40.0), foot.right_top()),
-                shade(0),
-                shade(226),
-            );
-            ui.painter().rect_filled(
-                foot,
-                CornerRadius {
-                    sw: edge,
-                    se: edge,
-                    ..CornerRadius::ZERO
-                },
-                shade(226),
-            );
-            let label = if let Some(track) = song.and_then(|source| source.get(app)) {
-                let caption = gettext(app.locale, "Recommended for you");
-                let tag = ui.painter().layout_no_wrap(
-                    caption.into_owned(),
-                    theme::semibold(12.0),
-                    egui::Color32::WHITE,
-                );
-                let tag_rect =
-                    Rect::from_min_size(rect.min + vec2(15.0, 15.0), tag.size() + vec2(23.0, 12.0));
-                if tag_rect.width() <= rect.width() - 30.0 {
-                    ui.painter().rect_filled(tag_rect, 8.0, shade(162));
-                    ui.painter()
-                        .galley(tag_rect.min + vec2(11.5, 6.0), tag, egui::Color32::WHITE);
-                }
-                std::borrow::Cow::Owned(track.artist_names())
+            let wide = rect.width() >= HERO_NEXT_MIN;
+            let next = wide && matches!(song, Some(TileSong::Recommendation(_)));
+            let left = rest.right() + if wide { 32.0 } else { 22.0 };
+            let right = rect.right()
+                - if next {
+                    HERO_NEXT_WIDTH + 2.0 * HERO_INSET + 12.0
+                } else {
+                    24.0
+                };
+            let size = if wide && rect.height() >= 230.0 {
+                42.0
             } else {
-                gettext(
-                    app.locale,
-                    if playing_here {
-                        "Now playing"
-                    } else {
-                        "Recently played"
-                    },
-                )
+                28.0
+            };
+            // Title, artist and the play row stand as one block in the middle.
+            let title = crate::bidi::layout(
+                ui.painter(),
+                name,
+                theme::bold(size),
+                egui::Color32::WHITE,
+                (right - left).max(0.0),
+                2,
+                Some(crate::bidi::ELLIPSIS),
+            );
+            let height = title.size().y;
+            const PLAY: f32 = 52.0;
+            let (below, gap) = (28.0, 16.0);
+            let top = rect.center().y - (height + below + gap + PLAY) / 2.0;
+            let (line, reason) = match song.and_then(|source| source.get(app)) {
+                Some(track) => (
+                    std::borrow::Cow::Owned(track.artist_names()),
+                    Some(gettext(
+                        app.locale,
+                        if matches!(song, Some(TileSong::Recommendation(_))) {
+                            "Recommended for you"
+                        } else {
+                            "Recently played"
+                        },
+                    )),
+                ),
+                None => (
+                    gettext(
+                        app.locale,
+                        if playing_here {
+                            "Now playing"
+                        } else {
+                            "Recently played"
+                        },
+                    ),
+                    None,
+                ),
             };
             crate::bidi::paint_line(
                 ui.painter(),
-                rect.left() + 20.0,
-                rect.right() - 80.0,
-                rect.bottom() - 24.0,
-                &label,
-                theme::medium(14.0),
-                egui::Color32::from_white_alpha(222),
+                left,
+                right,
+                top + height + below / 2.0 + 2.0,
+                &line,
+                theme::medium(16.0),
+                egui::Color32::from_white_alpha(225),
             );
             let button =
-                Rect::from_center_size(rect.right_bottom() - vec2(42.0, 42.0), Vec2::splat(48.0));
+                Rect::from_min_size(pos2(left, top + height + below + gap), Vec2::splat(PLAY));
+            if let Some(reason) = reason {
+                crate::bidi::paint_line(
+                    ui.painter(),
+                    button.right() + 16.0,
+                    right,
+                    button.center().y,
+                    &reason,
+                    theme::medium(14.0),
+                    egui::Color32::from_white_alpha(190),
+                );
+            }
+            if next {
+                hero_next(app, ui, rect);
+            }
             (
-                Rect::from_min_max(
-                    pos2(rect.left() + 20.0, rect.bottom() - 62.0),
-                    pos2(button.left() - 12.0, rect.bottom() - 32.0),
-                ),
+                Rect::from_min_max(pos2(left, top), pos2(right, top + height + 2.0)),
                 button,
                 egui::Color32::WHITE,
-                theme::bold(25.0),
+                theme::bold(size),
+                2,
             )
         } else {
             let corner = palette.material().cover_radius;
@@ -768,14 +929,39 @@ fn tile(app: &mut App, ui: &mut egui::Ui, tile: &Tile, size: Vec2, feature: bool
                 Vec2::splat(rect.height() - 2.0 * TILE_INSET),
             );
             picture(ui, cover.expand(1.75 * hover), (corner - 2.0).max(2.0));
+            // What it is, or who sings it, under the name.
+            let line = match song.and_then(|source| source.get(app)) {
+                Some(track) => Some(std::borrow::Cow::Owned(track.artist_names())),
+                None => match page {
+                    Page::Playlist(_) | Page::LikedSongs => Some(gettext(app.locale, "Playlist")),
+                    Page::Album(_) => Some(gettext(app.locale, "Album")),
+                    Page::Artist(_) => Some(gettext(app.locale, "Artist")),
+                    Page::Show(_) => Some(gettext(app.locale, "Podcast")),
+                    _ => None,
+                },
+            };
+            let (left, right) = (cover.right() + 14.0, rect.right() - 12.0);
+            let middle = rect.center().y;
+            let (top, bottom) = if let Some(line) = line {
+                crate::bidi::paint_line(
+                    ui.painter(),
+                    left,
+                    right,
+                    middle + 11.0,
+                    &line,
+                    theme::regular(13.0),
+                    palette.secondary,
+                );
+                (middle - 22.0, middle + 1.0)
+            } else {
+                (rect.top(), rect.bottom())
+            };
             (
-                Rect::from_min_max(
-                    pos2(cover.right() + 12.0, rect.top()),
-                    pos2(rect.right() - 12.0, rect.bottom()),
-                ),
+                Rect::from_min_max(pos2(left, top), pos2(right, bottom)),
                 Rect::from_center_size(cover.center(), Vec2::splat(38.0)),
                 palette.text,
                 theme::semibold(15.0),
+                1,
             )
         };
         let galley = crate::bidi::layout(
@@ -784,7 +970,7 @@ fn tile(app: &mut App, ui: &mut egui::Ui, tile: &Tile, size: Vec2, feature: bool
             font,
             text,
             text_rect.width().max(0.0),
-            1,
+            lines,
             Some(crate::bidi::ELLIPSIS),
         );
         if galley.elided {
@@ -921,84 +1107,158 @@ fn made_for_you(app: &mut App, ui: &mut egui::Ui, recent: &[Page]) {
 
 /// Only materialise the selected period. Keep a single result even when
 /// listeners change periods repeatedly. Never address a cache by title.
-fn local_mix(app: &mut App, ui: &mut egui::Ui) {
+fn local_mix(app: &mut App, ui: &mut egui::Ui) -> bool {
     if app.studio.private
         || app.studio.songs.is_empty()
         || app.studio.timeline.is_empty()
         || app.user_id().is_none()
     {
-        return;
+        return false;
     }
     let de = app.locale == crate::i18n::Locale::German;
+    let palette = app.palette;
     let id = ui.scope_id().with("personal-period");
     let mut days = ui.data(|d| d.get_temp::<i32>(id)).unwrap_or(30);
-    theme::section_title(
-        ui,
-        &app.palette,
-        if de {
-            "Dein Mix · Lokaler Verlauf"
-        } else {
-            "Your mix · Local history"
-        },
+    let date = jiff::ZonedDateTime::now().date();
+    let key = egui::Id::unique((
+        app.user_id(),
+        date,
+        days,
+        app.studio.mix_stamp(),
+        app.studio.timeline.front(),
+        app.studio.timeline.len(),
+        // The covers come from these lists, once they have arrived.
+        [
+            app.home.recently_played.get().map_or(0, Vec::len),
+            app.home.top_tracks.get().map_or(0, Vec::len),
+            app.home.recommendations.get().map_or(0, Vec::len),
+        ],
+    ));
+    type Mix = (egui::Id, Arc<Vec<String>>, Arc<Vec<String>>);
+    let cached = ui.data(|d| d.get_temp::<Mix>(id.with("tracks")));
+    let (songs, covers) = match cached {
+        Some((stamp, songs, covers)) if stamp == key => (songs, covers),
+        _ => {
+            let songs = Arc::new(app.studio.personal_mix(date, days));
+            let covers = Arc::new(mix_covers(app, &songs));
+            ui.data_mut(|d| d.insert_temp(id.with("tracks"), (key, songs.clone(), covers.clone())));
+            (songs, covers)
+        }
+    };
+    let width = ui.available_width();
+    let wide = width >= 820.0;
+    let fan = width >= 480.0 && !covers.is_empty();
+    let height = if wide { 136.0 } else { 172.0 };
+    ui.add_space(18.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let corner = (palette.material().cover_radius * 1.5).round();
+    ui.painter().rect_filled(rect, corner, palette.surface);
+    let mut left = rect.left() + 24.0;
+    if fan {
+        // The last cover lies lowest, each one a step to the left of it.
+        const SIDE: f32 = 96.0;
+        const STEP: f32 = 34.0;
+        let middle = rect.top() + 68.0;
+        for (place, url) in covers.iter().enumerate().rev() {
+            let side = SIDE - 12.0 * place as f32;
+            let cover = Rect::from_min_size(
+                pos2(
+                    left + SIDE - side + STEP * place as f32 + 6.0 * place as f32,
+                    middle - side / 2.0,
+                ),
+                Vec2::splat(side),
+            );
+            widgets::paint_shadow(ui, &palette, cover, palette.material().cover_radius);
+            widgets::paint_cover(
+                ui,
+                &palette,
+                Some(url),
+                cover,
+                palette.material().cover_radius,
+                Icon::Music,
+                Some(app.backend.art()),
+            );
+        }
+        left += SIDE + (STEP + 6.0) * (covers.len() - 1) as f32 + 24.0;
+    }
+    let middle = rect.top() + if wide { rect.height() / 2.0 } else { 60.0 };
+    let words = if wide {
+        rect.right() - 520.0
+    } else {
+        rect.right() - 20.0
+    };
+    crate::bidi::paint_line(
+        ui.painter(),
+        left,
+        words,
+        middle - 13.0,
+        if de { "Dein Mix" } else { "Your mix" },
+        theme::bold(24.0),
+        palette.text,
     );
-    ui.horizontal_wrapped(|ui| {
-        for period in [7, 30, 180] {
-            let label = if de {
-                format!("{period} Tage")
-            } else {
-                format!("{period} days")
-            };
-            if theme::tab_button(ui, None, &label, days == period).clicked() {
-                days = period;
-                ui.data_mut(|d| d.insert_temp(id, days));
-            }
-        }
-        let date = jiff::ZonedDateTime::now().date();
-        let key = egui::Id::unique((
-            app.user_id(),
-            date,
-            days,
-            app.studio.mix_stamp(),
-            app.studio.timeline.front(),
-            app.studio.timeline.len(),
-        ));
-        let cached = ui.data(|d| d.get_temp::<(egui::Id, Arc<Vec<String>>)>(id.with("tracks")));
-        let songs = match cached {
-            Some((stamp, titles)) if stamp == key => titles,
-            _ => {
-                let titles = Arc::new(app.studio.personal_mix(date, days));
-                ui.data_mut(|d| d.insert_temp(id.with("tracks"), (key, titles.clone())));
-                titles
-            }
-        };
-        if songs.is_empty() {
-            ui.weak(if de {
-                "Noch keine Wiedergaben in diesem Zeitraum"
-            } else {
-                "No plays in this period yet"
-            });
-            return;
-        }
-        let play = if de {
-            format!("Abspielen · {}", songs.len())
-        } else {
-            format!("Play · {}", songs.len())
-        };
-        if theme::pill_button(ui, &app.palette, &play, true).clicked() {
+    let line = match (songs.len(), de) {
+        (0, true) => "Noch keine Wiedergaben in diesem Zeitraum".to_owned(),
+        (0, false) => "No plays in this period yet".to_owned(),
+        (count, true) => format!("{count} Songs, die du oft hörst"),
+        (count, false) => format!("{count} songs you keep playing"),
+    };
+    crate::bidi::paint_line(
+        ui.painter(),
+        left,
+        words,
+        middle + 14.0,
+        &line,
+        theme::regular(14.0),
+        palette.secondary,
+    );
+    let bar = if wide {
+        Rect::from_min_max(
+            pos2(words, middle - 26.0),
+            pos2(rect.right() - 24.0, middle + 26.0),
+        )
+    } else {
+        Rect::from_min_max(
+            pos2(rect.left() + 20.0, rect.bottom() - 58.0),
+            pos2(rect.right() - 20.0, rect.bottom() - 8.0),
+        )
+    };
+    let mut controls = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("personal-mix")
+            .max_rect(bar)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    let ui = &mut controls;
+    ui.spacing_mut().item_spacing.x = 6.0;
+    if !songs.is_empty() {
+        if theme::circle_button(
+            ui,
+            Icon::PlayFilled,
+            if wide { 52.0 } else { 44.0 },
+            palette.accent,
+            palette.accent_hover,
+            palette.on_accent,
+            &gettext(app.locale, "Play"),
+        )
+        .clicked()
+        {
             app.actions.push(Action::PlayUris {
                 uris: (*songs).clone(),
                 index: 0,
             });
         }
-        if theme::tab_button(
+        ui.add_space(8.0);
+        if theme::icon_button(
             ui,
-            None,
+            Icon::ListPlus,
+            20.0,
+            palette.secondary,
+            palette.text,
             if de {
                 "Als Playlist speichern"
             } else {
                 "Save as playlist"
             },
-            false,
         )
         .clicked()
         {
@@ -1013,8 +1273,53 @@ fn local_mix(app: &mut App, ui: &mut egui::Ui) {
                 add_uris: (*songs).clone(),
             });
         }
-    });
-    ui.add_space(16.);
+        ui.add_space(8.0);
+    }
+    for period in [180, 30, 7] {
+        let label = if de {
+            format!("{period} Tage")
+        } else {
+            format!("{period} days")
+        };
+        if theme::tab_button(ui, None, &label, days == period).clicked() {
+            days = period;
+            ui.data_mut(|d| d.insert_temp(id, days));
+        }
+    }
+    true
+}
+
+/// Covers of the first songs of a mix, no album twice, as far as Home
+/// already knows them. Nothing is fetched for it.
+fn mix_covers(app: &App, songs: &[String]) -> Vec<String> {
+    const COVERS: usize = 4;
+    let px = app.art_px(96.0);
+    let home = &app.home;
+    let mut known = std::collections::HashMap::<&str, &str>::new();
+    for track in home
+        .recently_played
+        .get()
+        .into_iter()
+        .flatten()
+        .map(|play| &play.track)
+        .chain(app.plays.plays().iter().map(|play| &play.track))
+        .chain(home.top_tracks.get().into_iter().flatten())
+        .chain(home.recommendations.get().into_iter().flatten())
+    {
+        if let Some(image) = track.image(px) {
+            known.entry(&track.uri).or_insert(image);
+        }
+    }
+    let mut covers = Vec::<String>::with_capacity(COVERS);
+    for image in songs.iter().filter_map(|uri| known.get(uri.as_str())) {
+        if !covers.iter().any(|cover| cover == image) {
+            covers.push((*image).to_owned());
+            if covers.len() == COVERS {
+                break;
+            }
+        }
+    }
+    covers
 }
 
 fn top_mixes(app: &mut App, ui: &mut egui::Ui) {
@@ -1598,35 +1903,9 @@ fn top_tracks(app: &mut App, ui: &mut egui::Ui) {
         .collect::<Vec<_>>()
         .into();
     let context = RowContext::Uris(Arc::clone(&uris));
-    let preview = tracks[..tracks.len().min(10)].to_vec();
-    for (index, track) in preview.into_iter().enumerate() {
-        let item = PlayableItem::Track(track);
-        widgets::track_row(
-            ui,
-            app,
-            TrackRow {
-                index,
-                number: None,
-                item: &item,
-                context: &context,
-                show_cover: !app.settings.tracklist_compact,
-                show_album: true,
-                added_at: None,
-                added_by: None,
-                added_by_id: None,
-                show_added_by: false,
-                show_plays: false,
-                compact: false,
-                thin: app.settings.tracklist_compact,
-                shift: 0.0,
-                picked: false,
-                picked_songs: &[],
-                picked_positions: &[],
-                position: None,
-            },
-        );
-    }
-    if uris.len() > 10
+    let preview = tracks[..tracks.len().min(12)].to_vec();
+    track_columns(ui, app, "top-tracks", &preview, &context);
+    if uris.len() > preview.len()
         && theme::link(ui, &*more, theme::semibold(14.0), palette.secondary).clicked()
     {
         app.actions.push(Action::Open(Page::TopSongs));
@@ -1663,44 +1942,71 @@ fn recommendations(app: &mut App, ui: &mut egui::Ui) {
         .into();
     // Playback includes every recommendation. Only the displayed preview
     // needs owned metadata while the row borrows the rest of the app.
-    let preview = uris.len().min(20);
+    let preview = tracks[..tracks.len().min(18)].to_vec();
     let context = RowContext::Uris(uris);
-    for index in 0..preview {
-        let Some(track) = app
-            .home
-            .recommendations
-            .get()
-            .and_then(|list| list.get(index))
-        else {
-            break;
-        };
-        let item = PlayableItem::Track(track.clone());
-        widgets::track_row(
-            ui,
-            app,
-            TrackRow {
-                index,
-                number: None,
-                item: &item,
-                context: &context,
-                show_cover: !app.settings.tracklist_compact,
-                show_album: true,
-                added_at: None,
-                added_by: None,
-                added_by_id: None,
-                show_added_by: false,
-                show_plays: false,
-                compact: false,
-                thin: app.settings.tracklist_compact,
-                shift: 0.0,
-                picked: false,
-                picked_songs: &[],
-                picked_positions: &[],
-                position: None,
-            },
-        );
-    }
+    track_columns(ui, app, "recommendations", &preview, &context);
     ui.add_space(16.0);
+}
+
+/// Songs side by side where the page has room, each column read downwards.
+fn track_columns(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    salt: &str,
+    tracks: &[crate::api::models::Track],
+    context: &RowContext,
+) {
+    const GAP: f32 = 20.0;
+    let width = ui.available_width();
+    let columns = match width {
+        width if width >= 1200.0 => 3,
+        width if width >= 740.0 => 2,
+        _ => 1,
+    };
+    let side = (width - GAP * (columns as f32 - 1.0)) / columns as f32;
+    ui.push_id(salt, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            let mut start = 0;
+            for column in 0..columns {
+                // The columns differ by one song at most.
+                let rows = (tracks.len() - start).div_ceil(columns - column);
+                let first = start;
+                start += rows;
+                let tracks = &tracks[first..start];
+                ui.vertical(|ui| {
+                    ui.set_width(side);
+                    for (row, track) in tracks.iter().enumerate() {
+                        let item = PlayableItem::Track(track.clone());
+                        widgets::track_row(
+                            ui,
+                            app,
+                            TrackRow {
+                                index: first + row,
+                                number: None,
+                                item: &item,
+                                context,
+                                show_cover: !app.settings.tracklist_compact,
+                                show_album: columns == 1,
+                                added_at: None,
+                                added_by: None,
+                                added_by_id: None,
+                                show_added_by: false,
+                                show_plays: false,
+                                compact: columns > 1,
+                                thin: app.settings.tracklist_compact,
+                                shift: 0.0,
+                                picked: false,
+                                picked_songs: &[],
+                                picked_positions: &[],
+                                position: None,
+                            },
+                        );
+                    }
+                });
+            }
+        });
+    });
 }
 
 #[cfg(test)]

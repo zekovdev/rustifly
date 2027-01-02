@@ -22,10 +22,14 @@ const LIKED_POPUP_ID: &str = "player-bar-liked-playlists";
 /// From this width on the line of progress stands under the buttons alone.
 const WIDE: f32 = 1040.0;
 /// The longest that line gets there.
-const PROGRESS_WIDTH: f32 = 680.0;
+const PROGRESS_WIDTH: f32 = 640.0;
 /// The cover's side and corners, and how far its middle and the buttons'
 /// sit above the bar's, over the line of progress.
 const COVER: f32 = 58.0;
+/// The cover's side where the bar has its full width.
+const COVER_WIDE: f32 = 70.0;
+/// The song that comes next, at the right of a roomy bar.
+const NEXT_UP: std::ops::RangeInclusive<f32> = 180.0..=250.0;
 const LIFT: f32 = 8.0;
 /// The play disc.
 const PLAY: f32 = 44.0;
@@ -100,14 +104,14 @@ fn transition_title(ui: &mut egui::Ui, now: &NowPlaying, palette: &crate::theme:
                 start,
                 egui::Align2::LEFT_TOP,
                 title,
-                theme::medium(14.0),
+                theme::semibold(15.0),
                 palette.text.gamma_multiply(opacity),
             );
             ui.painter().text(
-                start + vec2(0.0, 19.0),
+                start + vec2(0.0, 20.0),
                 egui::Align2::LEFT_TOP,
                 subtitle,
-                theme::regular(12.0),
+                theme::regular(13.0),
                 palette.secondary.gamma_multiply(opacity),
             );
         }
@@ -175,7 +179,7 @@ fn bar(app: &mut App, ui: &mut egui::Ui) {
                     ui,
                     Rect::from_min_max(rect.min, pos2(split - 6.0, rect.bottom())),
                     now.as_ref(),
-                    LIFT,
+                    (COVER, LIFT),
                 );
                 transport(
                     app,
@@ -207,7 +211,8 @@ fn bar(app: &mut App, ui: &mut egui::Ui) {
             // is sized to its content and centred on the bar's midline.
             let wide = width > WIDE;
             let lift = if wide { 0.0 } else { LIFT };
-            now_playing_block(app, ui, left, now.as_ref(), lift);
+            let cover = if wide { COVER_WIDE } else { COVER };
+            now_playing_block(app, ui, left, now.as_ref(), (cover, lift));
 
             transport(app, ui, now.as_ref(), center);
             progress(
@@ -236,6 +241,14 @@ fn bar(app: &mut App, ui: &mut egui::Ui) {
             );
             let transport_right = center.center().x + transport_width() / 2.0;
             extras(app, &mut right_ui, now.as_ref(), transport_right);
+            if wide {
+                let length = PROGRESS_WIDTH.min(center.width() - 32.0);
+                let room = Rect::from_min_max(
+                    pos2(center.center().x + length / 2.0 + 24.0, rect.top()),
+                    pos2(right_ui.min_rect().left() - 20.0, rect.bottom()),
+                );
+                next_up(app, ui, room);
+            }
         });
 }
 
@@ -271,12 +284,12 @@ fn now_playing_block(
     ui: &mut egui::Ui,
     region: Rect,
     now: Option<&NowPlaying>,
-    lift: f32,
+    (side, lift): (f32, f32),
 ) {
     let palette = app.palette;
     let cover_rect = Rect::from_min_size(
-        pos2(region.left() - 2.0, region.center().y - COVER / 2.0),
-        Vec2::splat(COVER),
+        pos2(region.left() - 2.0, region.center().y - side / 2.0),
+        Vec2::splat(side),
     );
     let cy = region.center().y - lift;
 
@@ -290,7 +303,7 @@ fn now_playing_block(
             Icon::Music,
             None,
         );
-        let text_left = cover_rect.right() + 12.0;
+        let text_left = cover_rect.right() + if side > COVER { 16.0 } else { 12.0 };
         let text_rect = Rect::from_min_size(
             pos2(text_left, cy - 17.0),
             vec2((region.right() - text_left - 8.0).max(40.0), 34.0),
@@ -304,13 +317,13 @@ fn now_playing_block(
         theme::text(
             &mut text_ui,
             gettext(app.locale, "Nothing playing"),
-            theme::medium(14.0),
+            theme::semibold(15.0),
             palette.secondary,
         );
         theme::text(
             &mut text_ui,
             gettext(app.locale, "Pick a song, album, or playlist"),
-            theme::regular(12.0),
+            theme::regular(13.0),
             palette.dim,
         );
         return;
@@ -379,9 +392,9 @@ fn now_playing_block(
             app.actions.push(Action::SettingsChanged);
         }
     }
-    let show_heart = !now.is_episode && region.width() >= COVER + 12.0 + 42.0 + 48.0;
+    let show_heart = !now.is_episode && region.width() >= side + 12.0 + 42.0 + 48.0;
     let heart_width = if show_heart { 42.0 } else { 0.0 };
-    let text_left = cover_rect.right() + 12.0;
+    let text_left = cover_rect.right() + if side > COVER { 16.0 } else { 12.0 };
     let text_width = (region.right() - text_left - heart_width).max(40.0);
     // What Soloist reports for the song, on a line of its own under the
     // artist, as Spotify's Lossless is. Without it the two lines stay centred.
@@ -397,10 +410,10 @@ fn now_playing_block(
     let displayed_text_width: f32 = {
         let title =
             ui.painter()
-                .layout_no_wrap(now.title.clone(), theme::medium(14.0), palette.text);
+                .layout_no_wrap(now.title.clone(), theme::semibold(15.0), palette.text);
         let subtitle = ui.painter().layout_no_wrap(
             now.subtitle.clone(),
-            theme::regular(12.0),
+            theme::regular(13.0),
             palette.secondary,
         );
         let format = format.as_ref().map_or(0.0, |(label, colour)| {
@@ -416,7 +429,7 @@ fn now_playing_block(
             .max(format)
             .min(text_width)
     };
-    let text_height = if format.is_some() { 53.0 } else { 36.0 };
+    let text_height = if format.is_some() { 57.0 } else { 39.0 };
     let info_rect = Rect::from_min_size(
         pos2(text_left, cy - text_height / 2.0),
         vec2(text_width, text_height),
@@ -433,9 +446,19 @@ fn now_playing_block(
     // A title with nowhere to go reads as plain text: only a real
     // destination earns the link's underline.
     let title_response = if now.album_id.is_some() || now.show_id.is_some() {
-        theme::link(&mut text_ui, &now.title, theme::medium(14.0), palette.text)
+        theme::link(
+            &mut text_ui,
+            &now.title,
+            theme::semibold(15.0),
+            palette.text,
+        )
     } else {
-        theme::text(&mut text_ui, &now.title, theme::medium(14.0), palette.text)
+        theme::text(
+            &mut text_ui,
+            &now.title,
+            theme::semibold(15.0),
+            palette.text,
+        )
     }
     .interact(drag_sense);
     if title_response.clicked() {
@@ -451,9 +474,9 @@ fn now_playing_block(
             // An episode: the line under the title is the show's name, a
             // link only when the show's page exists.
             let response = if now.show_id.is_some() {
-                theme::link(ui, &now.subtitle, theme::regular(12.0), palette.secondary)
+                theme::link(ui, &now.subtitle, theme::regular(13.0), palette.secondary)
             } else {
-                theme::text(ui, &now.subtitle, theme::regular(12.0), palette.secondary)
+                theme::text(ui, &now.subtitle, theme::regular(13.0), palette.secondary)
             }
             .interact(drag_sense);
             if response.clicked()
@@ -466,12 +489,12 @@ fn now_playing_block(
             ui.spacing_mut().item_spacing.x = 0.0;
             for (index, artist) in now.artists.iter().enumerate() {
                 if index > 0 {
-                    theme::text(ui, ", ", theme::regular(12.0), palette.secondary);
+                    theme::text(ui, ", ", theme::regular(13.0), palette.secondary);
                 }
                 let response = if artist.id.is_some() {
-                    theme::link(ui, &artist.name, theme::regular(12.0), palette.secondary)
+                    theme::link(ui, &artist.name, theme::regular(13.0), palette.secondary)
                 } else {
-                    theme::text(ui, &artist.name, theme::regular(12.0), palette.secondary)
+                    theme::text(ui, &artist.name, theme::regular(13.0), palette.secondary)
                 }
                 .interact(drag_sense);
                 if response.clicked()
@@ -995,6 +1018,81 @@ fn progress(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, row: Rec
     );
 }
 
+/// The next song of the queue, where the bar has room to spare. It opens the
+/// queue and goes away once the queue is in sight.
+fn next_up(app: &mut App, ui: &mut egui::Ui, room: Rect) {
+    if room.width() < *NEXT_UP.start() || app.show_queue_panel || matches!(app.page(), Page::Queue)
+    {
+        return;
+    }
+    let Some(item) = app.queue.get().and_then(|queue| queue.queue.first()) else {
+        return;
+    };
+    let palette = app.palette;
+    const SIDE: f32 = 44.0;
+    let rect = Rect::from_min_max(
+        pos2(
+            room.right() - room.width().min(*NEXT_UP.end()),
+            room.center().y - 29.0,
+        ),
+        pos2(room.right(), room.center().y + 29.0),
+    );
+    let label = gettext(app.locale, "Next up");
+    let response = ui.interact(rect, egui::Id::unique("next-up"), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            ui.is_enabled(),
+            format!("{label}: {}", item.name()),
+        )
+    });
+    theme::focus_ring(ui, &response);
+    let over = ui.ctx().animate_bool(response.id, response.hovered());
+    if over > 0.0 {
+        ui.painter()
+            .rect_filled(rect, 8.0, palette.text.gamma_multiply(0.08 * over));
+    }
+    let cover = Rect::from_center_size(
+        pos2(rect.left() + 7.0 + SIDE / 2.0, rect.center().y),
+        Vec2::splat(SIDE),
+    );
+    super::widgets::paint_cover(
+        ui,
+        &palette,
+        item.image(app.art_px(SIDE)),
+        cover,
+        5.0,
+        Icon::Music,
+        Some(app.backend.art()),
+    );
+    let (left, right) = (cover.right() + 12.0, rect.right() - 8.0);
+    for (y, words, font, ink) in [
+        (
+            -9.5,
+            label.as_ref(),
+            theme::regular(12.0),
+            palette.secondary,
+        ),
+        (8.5, item.name(), theme::semibold(13.0), palette.text),
+    ] {
+        crate::bidi::paint_line(
+            ui.painter(),
+            left,
+            right,
+            rect.center().y + y,
+            words,
+            font,
+            ink,
+        );
+    }
+    if response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        app.actions.push(Action::ToggleQueuePanel);
+    }
+}
+
 /// What the right of the bar always holds, in points: the volume slider and
 /// its button, the devices, queue and lyrics buttons, and the gaps.
 const VOLUME_WIDTH: f32 = 92.0;
@@ -1031,8 +1129,9 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     let room = ui.max_rect().right() - transport_right;
     let window_buttons = window_buttons_that_fit(room);
     // At the minimum window width the slider yields to Repeat and Lyrics.
-    let slider_width =
-        (room - TRANSPORT_GAP - EXTRAS_WIDTH + VOLUME_WIDTH).clamp(36.0, VOLUME_WIDTH);
+    let slider_width = (room - TRANSPORT_GAP - EXTRAS_WIDTH + VOLUME_WIDTH)
+        .clamp(36.0, VOLUME_WIDTH)
+        + if room >= 560.0 { 24.0 } else { 0.0 };
     if window_buttons > 0 {
         let inside = app.lyrics_fullscreen.is_some();
         let (icon, tip) = if inside {

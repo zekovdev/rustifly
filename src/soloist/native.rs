@@ -253,6 +253,7 @@ mod adapter {
         let state = unsafe { &(*context.cast::<Context>()).state };
         u32::from(state.stop.load(Ordering::Acquire))
             | (u32::from(state.playing.load(Ordering::Acquire)) << 1)
+            | (u32::from(state.pure.load(Ordering::Acquire)) << 2)
     }
     extern "C" fn process(context: *mut c_void, data: *mut f32, count: usize, rate: u32) {
         // SAFETY: exclusive buffer for this call; Audio has one worker owner.
@@ -260,7 +261,8 @@ mod adapter {
         let samples = unsafe { std::slice::from_raw_parts_mut(data, count) };
         let audio = unsafe { &mut *context.audio.get() };
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            audio.process(samples, rate, context.state.output_volume.percent())
+            audio.process(samples, rate, context.state.output_volume.percent());
+            context.state.pure.store(audio.eq.pure(), Ordering::Release);
         }))
         .is_err()
         {
@@ -297,6 +299,7 @@ mod adapter {
                 audio.tap.diagnostics.padding_ms.store(0, Ordering::Relaxed);
                 audio.reset(audio.rate);
             }
+            8 | 9 => diagnostics.raw.store(event == 9, Ordering::Relaxed),
             3 => {
                 context.state.fail("native capture stopped");
             }

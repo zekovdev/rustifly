@@ -212,7 +212,17 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
             let width = ui.available_width();
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = if compact { 3.0 } else { 6.0 };
-            ui.add_space(cover_size * 0.08);
+            // The text ends where the cover does. Its height is only known once
+            // it is drawn, so it comes from the last frame.
+            let slot = egui::Id::unique("hero-text");
+            let key = egui::Id::unique((hero.title, width.round() as i32));
+            let last = ui.data(|data| data.get_temp::<(egui::Id, f32)>(slot));
+            let above = match last {
+                Some((_, height)) if !compact => (cover_size - height).max(0.0),
+                _ => cover_size * 0.08,
+            };
+            ui.add_space(above);
+            let top = ui.cursor().top();
             let mut size: f32 = if compact {
                 24.0
             } else if short {
@@ -251,6 +261,11 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
             );
             if !compact {
                 hero_details(app, ui, &hero);
+                let height = ui.min_rect().bottom() - top;
+                if last.is_none_or(|(of, was)| of != key || (was - height).abs() > 0.5) {
+                    ui.data_mut(|data| data.insert_temp(slot, (key, height)));
+                    ui.ctx().request_repaint();
+                }
             }
         });
     });
@@ -444,7 +459,7 @@ pub fn actions_row(
     let palette = app.palette;
     let locale = app.locale;
     let compact = ui.available_width() < 400.0;
-    let play_size = if compact { 44.0 } else { 46.0 };
+    let play_size = if compact { 44.0 } else { 56.0 };
     let draw_filter = |ui: &mut egui::Ui, filter: &mut String| {
         widgets::search_field(
             ui,
@@ -476,45 +491,30 @@ pub fn actions_row(
                 Icon::PlayFilled
             };
             let pending = app.play_pending(uri);
-            if compact && pending {
+            if pending {
                 theme::circle_spinner(
                     ui,
                     play_size,
-                    palette.text,
-                    palette.window,
+                    palette.accent,
+                    palette.on_accent,
                     &gettext(locale, "Starting…"),
                 );
             } else if ui
                 .add_enabled_ui(context_here || can_start, |ui| {
-                    let play = gettext(locale, "Play");
-                    let pause = gettext(locale, "Pause");
-                    if compact {
-                        let label = if now_playing_here { pause } else { play };
-                        theme::circle_button(
-                            ui,
-                            icon,
-                            play_size,
-                            palette.accent,
-                            palette.accent_hover,
-                            palette.on_accent,
-                            &label,
-                        )
-                    } else {
-                        let status = pending.then(|| gettext(locale, "Starting…"));
-                        theme::play_pill(
-                            ui,
-                            &palette,
-                            now_playing_here,
-                            &play,
-                            &pause,
-                            status.as_deref(),
-                        )
-                    }
+                    let label = if now_playing_here { "Pause" } else { "Play" };
+                    theme::circle_button(
+                        ui,
+                        icon,
+                        play_size,
+                        palette.accent,
+                        palette.accent_hover,
+                        palette.on_accent,
+                        &gettext(locale, label),
+                    )
                 })
                 .inner
                 .on_disabled_hover_text(gettext(locale, "No playable songs in this view").as_ref())
                 .clicked()
-                && !pending
             {
                 // The context this page belongs to resumes where it was,
                 // paused or playing; only another context starts over.
@@ -3188,12 +3188,7 @@ pub(crate) fn playlist_cached_table_items(
 pub fn top_songs(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     ui.add_space(12.0);
-    theme::text(
-        ui,
-        gettext(app.locale, "Your top songs"),
-        theme::bold(30.0),
-        palette.text,
-    );
+    theme::page_title(ui, &palette, &gettext(app.locale, "Your top songs"));
     ui.add_space(4.0);
     theme::text(
         ui,
@@ -4502,6 +4497,8 @@ mod tests {
                     .for_each(|clipped| texts(&clipped.shape, &mut found));
                 found
             };
+            // The text finds its height in the first frame.
+            draw(&mut app, Vec::new());
             let year = draw(&mut app, Vec::new())
                 .into_iter()
                 .find_map(|(text, pos)| (text == "2026").then_some(pos))
@@ -8021,7 +8018,7 @@ mod tests {
         };
 
         draw(vec![]);
-        let pos = egui::pos2(124.0, 28.0);
+        let pos = egui::pos2(88.0, 28.0);
         draw(vec![
             egui::Event::PointerMoved(pos),
             egui::Event::PointerButton {
@@ -8095,7 +8092,7 @@ mod tests {
         };
 
         draw(vec![]);
-        let tints = draw(vec![egui::Event::PointerMoved(egui::pos2(124.0, 28.0))]);
+        let tints = draw(vec![egui::Event::PointerMoved(egui::pos2(88.0, 28.0))]);
 
         assert!(
             tints.contains(&app.palette.accent_hover),

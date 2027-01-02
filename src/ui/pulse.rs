@@ -4,7 +4,7 @@ use crate::{
     app::{App, NowPlaying},
     theme,
 };
-use egui::{Color32, Context, Id, Rect, Ui, pos2, vec2};
+use egui::{Color32, Context, Id, Rect, Ui, vec2};
 
 const BINS: usize = 48;
 
@@ -57,8 +57,29 @@ fn key() -> Id {
     Id::unique("local-audio-levels")
 }
 
-pub(super) fn read(ctx: &Context) -> Pulse {
-    ctx.data(|d| d.get_temp(key())).unwrap_or_default()
+/// Whether the sound heard here may move meters in this pass.
+fn heard() -> Id {
+    Id::unique("local-audio-heard")
+}
+
+/// The levels for a meter painted in this pass. Only whoever shows one reads
+/// them, and that alone keeps the window drawing: with no meter in view the
+/// window rests at the pace of the clock.
+pub(super) fn read(app: &App, ctx: &Context) -> Pulse {
+    if !ctx.data(|d| d.get_temp(heard()).unwrap_or(false)) {
+        return Pulse::default();
+    }
+    let time = ctx.input(|i| i.time);
+    let mut pulse: Pulse = ctx.data(|d| d.get_temp(key())).unwrap_or_default();
+    if time - pulse.last >= 1.0 / 65.0 {
+        app.tap.watch();
+        let mut samples = [0.0; 32 * BINS];
+        app.tap.read_window(&mut samples, app.sound_lag());
+        pulse.sample(time, &samples);
+        ctx.data_mut(|d| d.insert_temp(key(), pulse));
+    }
+    meter_frame(app, ctx, if at_rest(ctx) { 12 } else { 60 });
+    pulse
 }
 
 /// Decorative meters should not keep rendering the entire window at
@@ -97,27 +118,19 @@ pub(super) fn meter_frame(app: &App, ctx: &Context, max: u32) {
     );
 }
 
+/// Notes whether meters may move, and returns whether the input rests.
 pub(super) fn update(app: &App, ctx: &Context, now: Option<&NowPlaying>, moving: bool) -> bool {
-    if !moving
-        || app.studio_session.sleeping
-        || app.motion.reduced()
-        || !app.playing_here_audibly(now)
-    {
-        ctx.data_mut(|d| d.remove::<Pulse>(key()));
-        return moving && at_rest(ctx);
-    }
-    let time = ctx.input(|i| i.time);
-    let mut pulse = read(ctx);
-    if time - pulse.last >= 1.0 / 65.0 {
-        app.tap.watch();
-        let mut samples = [0.0; 32 * BINS];
-        app.tap.read_window(&mut samples, app.sound_lag());
-        pulse.sample(time, &samples);
-        ctx.data_mut(|d| d.insert_temp(key(), pulse));
-    }
-    let resting = at_rest(ctx);
-    meter_frame(app, ctx, if resting { 12 } else { 60 });
-    resting
+    let live = moving
+        && !app.studio_session.sleeping
+        && !app.motion.reduced()
+        && app.playing_here_audibly(now);
+    ctx.data_mut(|d| {
+        d.insert_temp(heard(), live);
+        if !live {
+            d.remove::<Pulse>(key());
+        }
+    });
+    moving && at_rest(ctx)
 }
 
 pub(super) fn equalizer(app: &App, ui: &Ui, rect: Rect, color: Color32) {
@@ -127,7 +140,7 @@ pub(super) fn equalizer(app: &App, ui: &Ui, rect: Rect, color: Color32) {
     let ctx = ui.ctx();
     let (active, time) = ctx.input(|i| (i.focused, i.time as f32));
     let live = active && !app.motion.reduced() && app.motion_fps().is_some() && !at_rest(ctx);
-    let pulse = read(ctx);
+    let pulse = read(app, ctx);
     if live && pulse.last < 0.0 {
         // A playing indicator also works when Spotify Connect owns the audio.
         meter_frame(app, ctx, 24);
@@ -147,30 +160,10 @@ pub(super) fn equalizer(app: &App, ui: &Ui, rect: Rect, color: Color32) {
     }
 }
 
-pub(super) fn waveform(ui: &Ui, bar: Rect, played: f32, ink: Color32) {
-    let pulse = read(ui.ctx());
-    if pulse.last < 0.0 {
-        return;
-    }
-    let step = bar.width() / BINS as f32;
-    for (i, level) in pulse.wave.into_iter().enumerate() {
-        let x = bar.left() + step * (0.5 + i as f32);
-        let h = level * 9.0;
-        if h < 0.5 || x >= played - 4.0 {
-            continue;
-        }
-        let size = vec2((step * 0.5).clamp(1.0, 2.5), bar.height() + h);
-        ui.painter().rect_filled(
-            Rect::from_center_size(pos2(x, bar.center().y), size),
-            1.5,
-            ink.gamma_multiply(0.70),
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::pos2;
     #[test]
     fn idle_meters_resume_on_the_first_input() {
         let ctx = Context::default();

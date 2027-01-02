@@ -1,6 +1,85 @@
 use super::*;
 use std::sync::atomic::Ordering::Relaxed;
 
+/// The name of the output playing, where it is known.
+fn output_name(app: &App) -> Option<String> {
+    let id = app.audio_profile_id()?;
+    let devices = app.output_devices.get()?;
+    let device = devices.iter().find(|device| device.id.as_str() == id)?;
+    Some(device.name.clone())
+}
+
+/// Says when another program's sound comes after Rustifly's, and where to
+/// change that. Nothing for a real device.
+pub(in crate::ui) fn route_hint(app: &App, ui: &mut egui::Ui) {
+    if !output_name(app).is_some_and(|name| virtual_output(&name)) {
+        return;
+    }
+    let p = app.palette;
+    let german = app.locale == crate::i18n::Locale::German;
+    let t = |de, en| if german { de } else { en };
+    ui.add_space(6.);
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(t(
+                "Diese Ausgabe ist ein Programm, kein Kopfhörer. Dessen Equalizer kommt zum Klang von Rustifly dazu. Für den direkten Weg im Lautstärkemixer bei Soloist deine Kopfhörer wählen.",
+                "This output is a program, not your headphones. Its equalizer is added to the sound of Rustifly. For the direct path, choose your headphones for Soloist in the volume mixer.",
+            ))
+            .font(theme::regular(13.))
+            .color(p.secondary),
+        )
+        .wrap(),
+    );
+    #[cfg(windows)]
+    if theme::soft_button(
+        ui,
+        &p,
+        None,
+        t("Lautstärkemixer öffnen", "Open volume mixer"),
+        false,
+    )
+    .clicked()
+    {
+        std::thread::spawn(|| {
+            if let Err(error) = crate::opener::open("ms-settings:apps-volume") {
+                log::warn!("unable to open the volume mixer: {error}");
+            }
+        });
+    }
+}
+
+/// Whether an output is a program that passes the sound on, by the name its
+/// maker gives it. Such a program can change the sound after Rustifly.
+fn virtual_output(name: &str) -> bool {
+    let name = name.to_lowercase();
+    [
+        "sonar",
+        "vb-audio",
+        "vb-cable",
+        "cable input",
+        "voicemeeter",
+        "wave link",
+        "nahimic",
+        "virtual",
+    ]
+    .iter()
+    .any(|known| name.contains(known))
+}
+
+/// How Windows brings the song's sample rate to the output's, when both are known.
+fn conversion(source: u32, output: u64) -> Option<String> {
+    if source == 0 || output == 0 {
+        return None;
+    }
+    let khz = |hz: f64| (hz / 100.).round() / 10.;
+    let to = khz(output as f64);
+    Some(if u64::from(source) == output {
+        format!("{to} kHz")
+    } else {
+        format!("{} → {to} kHz", khz(f64::from(source)))
+    })
+}
+
 pub(in crate::ui) fn show(app: &App, ui: &mut Ui) {
     let p = app.palette;
     let t = label(app.locale == Locale::German);
@@ -71,30 +150,25 @@ pub(in crate::ui) fn show(app: &App, ui: &mut Ui) {
                 ui.label(format!("{}  ·  {goal}", t("Gewünscht", "Requested")));
                 let mode = app.settings.audio_engine.mode;
                 let profile = t("Klangprofil", "Sound profile");
-                ui.label(format!("{profile}  ·  {mode:?}"));
+                if app.settings.audio_engine.tune.on {
+                    ui.label(format!("{profile}  ·  {}", crate::ui::tune::TITLE));
+                } else {
+                    ui.label(format!("{profile}  ·  {mode:?}"));
+                }
                 let eq = app.output_eq();
                 let state = if app.comparing.is_some() {
                     "A/B"
-                } else if eq.on && mode != crate::eq::engine::Mode::Pure {
+                } else if eq.on && !eq.engine.pure() {
                     t("An", "On")
                 } else {
                     t("Aus", "Off")
                 };
                 ui.label(format!("EQ  ·  {state}"));
-                let id = app.audio_profile_id();
-                let name = id
-                    .as_deref()
-                    .and_then(|id| {
-                        app.output_devices
-                            .get()?
-                            .iter()
-                            .find(|d| d.id.as_str() == id)
-                    })
-                    .map(|d| d.name.as_str());
+                let name = output_name(app);
                 ui.label(format!(
                     "{}  ·  {}",
                     t("Ausgabe", "Output"),
-                    name.unwrap_or_else(|| t("Unbekannt", "Unknown"))
+                    name.as_deref().unwrap_or_else(|| t("Unbekannt", "Unknown"))
                 ));
                 if rate > 0 {
                     ui.label(format!(
@@ -102,10 +176,30 @@ pub(in crate::ui) fn show(app: &App, ui: &mut Ui) {
                         t("Letzter DSP-Block", "Last DSP block")
                     ));
                 }
-                ui.label(t(
-                    "Resampling · Nicht gemeldet",
-                    "Resampling · Not reported",
+                let converted = stream
+                    .filter(|_| solo)
+                    .and_then(|stream| conversion(stream.sample_rate, rate));
+                ui.label(format!(
+                    "{}  ·  {}",
+                    t("Abtastrate", "Sample rate"),
+                    converted
+                        .as_deref()
+                        .unwrap_or_else(|| t("Nicht gemeldet", "Not reported"))
                 ));
+                if solo && app.settings.audio_engine.pure() {
+                    ui.label(format!(
+                        "{}  ·  {}",
+                        t("Windows-Effekte", "Windows effects"),
+                        if diagnostics.raw.load(Relaxed) {
+                            t("Umgangen", "Bypassed")
+                        } else {
+                            t("Gerät entscheidet", "Up to the device")
+                        }
+                    ));
+                }
+                if solo {
+                    route_hint(app, ui);
+                }
             }
         });
     if theme::soft_button(
@@ -177,7 +271,7 @@ pub(super) fn companion_editor(app: &mut App, ui: &mut Ui) -> bool {
     };
     let has = app.studio.companion.iter().any(|c| c.uri == now.uri);
     let mut dirty = false;
-    ui.collapsing(t("Zweite Lyrics-Spur", "Second lyric track"), |ui| {
+    crate::theme::disclosure(ui, t("Zweite Lyrics-Spur", "Second lyric track"), |ui| {
         let id = key().with(("lyrics-extra", &now.uri));
         let mut input = ui
             .data_mut(|d| d.remove_temp::<String>(id))
@@ -260,4 +354,35 @@ pub(super) fn companion_editor(app: &mut App, ui: &mut Ui) -> bool {
         ui.data_mut(|d| d.insert_temp(id, input));
     });
     dirty
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_that_pass_sound_on_are_told_from_headphones() {
+        for name in [
+            "SteelSeries Sonar - Gaming (SteelSeries Sonar Virtual Audio Device)",
+            "CABLE Input (VB-Audio Virtual Cable)",
+            "Voicemeeter Input",
+        ] {
+            assert!(virtual_output(name), "{name}");
+        }
+        for name in [
+            "Headphones (High Definition Audio Device)",
+            "Lautsprecher (Realtek(R) Audio)",
+            "SteelSeries Arctis 7",
+        ] {
+            assert!(!virtual_output(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn sample_rates_are_shown_as_they_are() {
+        assert_eq!(conversion(44_100, 96_000).unwrap(), "44.1 → 96 kHz");
+        assert_eq!(conversion(44_100, 44_100).unwrap(), "44.1 kHz");
+        assert_eq!(conversion(0, 96_000), None);
+        assert_eq!(conversion(44_100, 0), None);
+    }
 }

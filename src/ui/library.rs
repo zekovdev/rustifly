@@ -34,11 +34,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, page: Page) {
             gettext(locale, "Saved episodes appear here."),
         ),
     };
-    theme::text(ui, title.as_ref(), theme::bold(28.0), palette.text);
+    theme::page_title(ui, &palette, &title);
     ui.add_space(14.0);
     match page {
         Page::Albums => {
-            let card_height = widgets::card_row_height(ui);
+            let card_height = widgets::grid_card_height(ui);
             let count = app.library.albums.items.len();
             let card_art = app.art_px(widgets::CARD_ART);
             widgets::warm_card_covers(ui, app, count, card_height, |index| {
@@ -108,7 +108,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, page: Page) {
             );
         }
         Page::Artists => {
-            let card_height = widgets::card_row_height(ui);
+            let card_height = widgets::grid_card_height(ui);
             let count = app.library.artists.items.len();
             let artist_label = gettext(locale, "Artist");
             let card_art = app.art_px(widgets::CARD_ART);
@@ -171,7 +171,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, page: Page) {
             );
         }
         Page::Podcasts => {
-            let card_height = widgets::card_row_height(ui);
+            let card_height = widgets::grid_card_height(ui);
             let count = app.library.shows.items.len();
             let card_art = app.art_px(widgets::CARD_ART);
             widgets::warm_card_covers(ui, app, count, card_height, |index| {

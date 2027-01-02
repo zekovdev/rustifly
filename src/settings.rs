@@ -370,6 +370,9 @@ pub struct Settings {
     /// The equalizer shapes local playback.
     pub eq_on: bool,
     pub audio_engine: crate::eq::engine::Engine,
+    /// The favourites of the Tune page.
+    #[serde(alias = "sonar_slots")]
+    pub tune_slots: [Option<crate::eq::engine::Tune>; 9],
     pub corrections: std::collections::BTreeMap<String, crate::eq::engine::Correction>,
     pub exclusive_output: bool,
     /// The preamp, in decibels, never above zero.
@@ -494,6 +497,7 @@ impl Default for Settings {
             custom_titlebar: cfg!(windows) && !cfg!(test),
             eq_on: false,
             audio_engine: Default::default(),
+            tune_slots: Default::default(),
             corrections: Default::default(),
             exclusive_output: false,
             eq_preamp_db: 0.0,

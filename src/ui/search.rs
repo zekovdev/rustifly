@@ -123,64 +123,84 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 fn recent_pages(app: &mut App, ui: &mut egui::Ui) {
     let mut seen = Vec::with_capacity(5);
     for page in app.history.iter().take(app.history_index).rev().take(40) {
-        if seen.iter().any(|(p, _, _)| *p == page) {
+        if seen
+            .iter()
+            .any(|tile: &super::home::Tile| tile.page == *page)
+        {
             continue;
         }
+        let px = app.art_px(super::home::TILE_HEIGHT);
         let item = match page {
             Page::Album(id) => app
                 .album_pages
                 .get(id)
                 .and_then(|p| p.album.get())
-                .map(|a| (Icon::Music, &a.name)),
+                .map(|a| (&a.name, &a.uri, &a.images, false)),
             Page::Playlist(id) => app
                 .playlist_pages
                 .get(id)
                 .and_then(|p| p.playlist.get())
-                .map(|a| (Icon::Music, &a.name)),
+                .map(|a| {
+                    let own = app.user_id().is_some_and(|user| a.owned_by(user));
+                    (&a.name, &a.uri, &a.images, own)
+                }),
             Page::Artist(id) => app
                 .artist_pages
                 .get(id)
                 .and_then(|p| p.artist.get())
-                .map(|a| (Icon::User, &a.name)),
+                .map(|a| (&a.name, &a.uri, &a.images, false)),
             _ => None,
         };
-        if let Some((icon, title)) = item {
-            seen.push((page, icon, title));
+        if let Some((name, uri, images, owned_playlist)) = item {
+            seen.push(super::home::Tile {
+                image: crate::api::models::pick_image(images, px).map(str::to_string),
+                name: name.clone(),
+                page: page.clone(),
+                uri: Some(uri.clone()),
+                liked: false,
+                owned_playlist,
+                song: None,
+            });
             if seen.len() >= 5 {
                 break;
             }
         }
     }
+    let de = app.locale == crate::i18n::Locale::German;
+    // Nothing opened yet: what was played last is as good a way back.
+    let title = if seen.is_empty() {
+        seen = super::home::tiles_with_art(app, super::home::TILE_HEIGHT, 5);
+        gettext(app.locale, "Recently played")
+    } else if de {
+        "Zuletzt geöffnet".into()
+    } else {
+        "Recently opened".into()
+    };
     if seen.is_empty() {
         return;
     }
-    let de = app.locale == crate::i18n::Locale::German;
-    theme::section_title(
-        ui,
-        &app.palette,
-        if de {
-            "Zuletzt geöffnet"
-        } else {
-            "Recently opened"
-        },
-    );
-    ui.add_space(6.);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(8., 8.);
-        for (page, icon, title) in seen {
-            let mut short = title.chars().take(29).collect::<String>();
-            if short.len() < title.len() {
-                short.push('…');
-            }
-            if theme::soft_button(ui, &app.palette, Some(icon), &short, false)
-                .on_hover_text(title)
-                .clicked()
-            {
-                app.actions.push(Action::Open(page.clone()));
-            }
-        }
+    theme::section_title(ui, &app.palette, &title);
+    ui.add_space(8.);
+    let width = ui.available_width();
+    let columns = if width >= 1180.0 {
+        5
+    } else {
+        super::home::quick_access_columns(width)
+    };
+    // One row, or two where only two stand side by side.
+    seen.truncate(if columns < 4 { 4 } else { columns });
+    let gap = super::home::TILE_GAP;
+    let side = (width - gap * (columns as f32 - 1.0)) / columns as f32;
+    ui.scope(|ui| {
+        super::home::tile_rows(
+            app,
+            ui,
+            &seen,
+            columns,
+            vec2(side, super::home::TILE_HEIGHT),
+        );
     });
-    ui.add_space(16.);
+    ui.add_space(26.);
 }
 
 fn recent(app: &mut App, ui: &mut egui::Ui) {
@@ -228,29 +248,46 @@ fn recent(app: &mut App, ui: &mut egui::Ui) {
     genres(app, ui);
 }
 
-/// The genres to start from. Their number fills rows of five, four and two.
-const GENRES: [&str; 20] = [
-    "Pop",
-    "Hip-Hop",
-    "Rock",
-    "Electronic",
-    "House",
-    "Techno",
-    "Drum and Bass",
-    "R&B",
-    "Soul",
-    "Jazz",
-    "Classical",
-    "Metal",
-    "Indie",
-    "Folk",
-    "Reggae",
-    "Latin",
-    "K-Pop",
-    "Ambient",
-    "Lo-Fi",
-    "Soundtracks",
+/// The genres to start from, each a record of its own: the colour of its
+/// sleeve, the colour printed on it, and what is printed. Their number fills
+/// every row, whether it holds five, four, two or one.
+const GENRES: [(&str, u32, u32, Print); 20] = [
+    ("Pop", 0xE8_4A_7F, 0xFF_D9_E4, Print::Sun),
+    ("Hip-Hop", 0xE3_B3_2C, 0x2A_1E_08, Print::Blocks),
+    ("Rock", 0xC9_2F_35, 0xF8_E4_D8, Print::Stripes),
+    ("Electronic", 0x1F_6F_EB, 0xBF_E3_FF, Print::Dots),
+    ("House", 0x12_A3_8B, 0xE0_FF_F2, Print::Rings),
+    ("Techno", 0x2B_2E_36, 0xE6_E8_EC, Print::Wedges),
+    ("Drum and Bass", 0x7C_C8_3A, 0x12_24_0A, Print::Peaks),
+    ("R&B", 0x7A_2E_4D, 0xF3_B9_C8, Print::Arches),
+    ("Soul", 0xB3_52_3E, 0xFF_E3_B8, Print::Quarters),
+    ("Jazz", 0x1D_3F_72, 0xF0_C9_5A, Print::Quarters),
+    ("Classical", 0xE9_E0_CF, 0x3A_2F_26, Print::Waves),
+    ("Metal", 0x17_18_1B, 0xC8_2B_2B, Print::Peaks),
+    ("Indie", 0x3F_8F_A8, 0xFB_EE_C9, Print::Sun),
+    ("Folk", 0x5E_73_45, 0xF0_E2_BE, Print::Arches),
+    ("Reggae", 0x1E_8A_4C, 0xF6_D2_3E, Print::Stripes),
+    ("Latin", 0xD8_38_5E, 0xFF_D1_66, Print::Wedges),
+    ("K-Pop", 0xA9_C4_FF, 0x2B_3C_8C, Print::Rings),
+    ("Ambient", 0x2A_5C_66, 0xBF_E8_E4, Print::Waves),
+    ("Lo-Fi", 0xC9_A9_8C, 0x4A_2F_2A, Print::Blocks),
+    ("Soundtracks", 0x25_2B_4A, 0xD6_DC_FF, Print::Dots),
 ];
+
+/// What is printed on a sleeve.
+#[derive(Clone, Copy)]
+enum Print {
+    Sun,
+    Blocks,
+    Stripes,
+    Dots,
+    Rings,
+    Wedges,
+    Peaks,
+    Arches,
+    Quarters,
+    Waves,
+}
 
 /// Tiles that search for a genre, so the page has somewhere to go before
 /// anything is typed.
@@ -260,104 +297,220 @@ fn genres(app: &mut App, ui: &mut egui::Ui) {
     theme::section_title(ui, &palette, &gettext(app.locale, "Browse by genre"));
     ui.add_space(8.0);
     let width = ui.available_width();
-    // Never a row left half empty.
     let columns = match width {
-        width if width >= 960.0 => 5,
-        width if width >= 640.0 => 4,
+        width if width >= 1180.0 => 5,
+        width if width >= 760.0 => 4,
         width if width >= 340.0 => 2,
         _ => 1,
     };
     let side = (width - GAP * (columns as f32 - 1.0)) / columns as f32;
-    let size = vec2(side, (side * 0.38).clamp(84.0, 136.0));
+    let height = (side * 0.38).clamp(84.0, 124.0);
     ui.spacing_mut().item_spacing = Vec2::splat(GAP);
-    for (row, names) in GENRES.chunks(columns).enumerate() {
+    for row in GENRES.chunks(columns) {
         ui.horizontal(|ui| {
-            for (column, name) in names.iter().enumerate() {
-                // One sweep of colour runs across the page from corner to
-                // corner, so neighbours always go together.
-                let steps = columns + GENRES.len() / columns - 2;
-                let along = (row + column) as f32 / steps as f32;
-                if genre(ui, &palette, name, along, size).clicked() {
-                    app.actions.push(Action::Search((*name).to_string()));
+            for record in row {
+                if genre(ui, &palette, record, vec2(side, height)).clicked() {
+                    app.actions.push(Action::Search(record.0.to_string()));
                 }
             }
         });
     }
 }
 
-/// A tile's colours, at its top and at its foot, `along` the sweep from
-/// green over blue to magenta: one lightness and strength for all.
-fn genre_colours(palette: &theme::Palette, along: f32) -> (egui::Color32, egui::Color32) {
-    // A look without colours keeps its tiles a quiet grey.
-    if palette.material().plain {
-        return (egui::Color32::from_gray(46), egui::Color32::from_gray(30));
-    }
-    let hue = 0.42 + 0.50 * along;
-    let tone = |value: f32| {
-        // Blue looks darker than green of the same value.
-        let even = 1.0 + 0.22 * (-((hue - 0.68) / 0.12).powi(2)).exp();
-        egui::Color32::from(egui::ecolor::Hsva::new(
-            hue,
-            0.86,
-            egui::ecolor::linear_from_gamma((value * even).min(1.0)),
-            1.0,
-        ))
-    };
-    (tone(0.56), tone(0.36))
+fn rgb(hex: u32) -> egui::Color32 {
+    let [_, r, g, b] = hex.to_be_bytes();
+    egui::Color32::from_rgb(r, g, b)
 }
 
+/// A genre's record: its name, and the sleeve with the disc looking out of
+/// it, which slides out under the pointer.
 fn genre(
     ui: &mut egui::Ui,
     palette: &theme::Palette,
-    name: &str,
-    along: f32,
+    &(name, sleeve, ink, print): &(&str, u32, u32, Print),
     size: Vec2,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     theme::focus_ring(ui, &response);
     if ui.is_rect_visible(rect) {
-        let over = ui
-            .ctx()
-            .animate_bool_with_time(response.id, response.hovered(), 0.22);
-        let (top, foot) = genre_colours(palette, along);
-        let lit = |color: egui::Color32| color.lerp_to_gamma(egui::Color32::WHITE, 0.10 * over);
+        let over = ui.ctx().animate_bool_with_time(
+            response.id,
+            response.hovered(),
+            crate::motion::seconds(ui.ctx(), 0.24),
+        );
+        let out = crate::motion::ease_out(over);
+        // A look without colours prints its sleeves in grey.
+        let (sleeve, ink) = if palette.material().plain {
+            (egui::Color32::from_gray(58), egui::Color32::from_gray(190))
+        } else {
+            (rgb(sleeve), rgb(ink))
+        };
         let corner = palette.material().cover_radius + 2.0;
-        ui.painter()
-            .add(rounded_fall(rect, corner, lit(top), lit(foot)));
-        // A few bars of sound at the foot, each genre with its own, which
-        // rise under the pointer.
-        const BARS: usize = 7;
-        const BAR: f32 = 4.0;
-        const STEP: f32 = 9.0;
-        let seed = name
-            .bytes()
-            .fold(17_u32, |seed, byte| seed.wrapping_mul(31) + u32::from(byte));
-        let right = rect.right() - 18.0;
-        // They stay below the name.
-        let tall = (rect.height() - 60.0) / 0.56;
-        for bar in 0..BARS {
-            let share = (seed.rotate_left(bar as u32 * 5) % 97) as f32 / 96.0;
-            let height = (0.16 + 0.24 * share + 0.16 * over * (1.0 - share)) * tall;
-            let x = right - BAR - (BARS - 1 - bar) as f32 * STEP;
-            ui.painter().rect_filled(
-                Rect::from_min_max(
-                    pos2(x, rect.bottom() - 18.0 - height),
-                    pos2(x + BAR, rect.bottom() - 18.0),
-                ),
-                BAR / 2.0,
-                egui::Color32::from_white_alpha((46.0 + 70.0 * over) as u8),
+        let ground = super::blend(palette.surface, sleeve, 0.16 + 0.10 * over);
+        ui.painter().rect_filled(rect, corner, ground);
+
+        let side = (rect.height() - 20.0).min(rect.width() * 0.42);
+        let cover = Rect::from_center_size(
+            pos2(rect.right() - 12.0 - side / 2.0, rect.center().y),
+            Vec2::splat(side),
+        );
+        let radius = side * 0.47;
+        let disc = pos2(
+            cover.left() + radius - side * (0.16 + 0.26 * out),
+            cover.center().y,
+        );
+        let painter = ui.painter();
+        painter.circle_filled(disc, radius, egui::Color32::from_gray(17));
+        for groove in [0.9, 0.76, 0.62] {
+            painter.circle_stroke(
+                disc,
+                radius * groove,
+                egui::Stroke::new(1.0, egui::Color32::from_gray(44)),
             );
         }
-        ui.painter().text(
-            rect.left_top() + vec2(18.0, 16.0),
-            egui::Align2::LEFT_TOP,
-            name,
-            theme::bold(17.0),
-            egui::Color32::WHITE,
+        painter.circle_filled(disc, radius * 0.36, sleeve);
+        painter.circle_filled(disc, radius * 0.07, egui::Color32::from_gray(17));
+        painter.rect_filled(cover, 3.0, sleeve);
+        print_sleeve(
+            &painter.with_clip_rect(cover.intersect(ui.clip_rect())),
+            cover,
+            (sleeve, ink),
+            print,
         );
+
+        let left = rect.left() + 18.0;
+        let font = theme::bold(if rect.height() >= 100.0 { 20.0 } else { 17.0 });
+        let galley = crate::bidi::layout(
+            ui.painter(),
+            name,
+            font,
+            palette.text,
+            (cover.left() - side * 0.2 - left).max(0.0),
+            2,
+            Some(crate::bidi::ELLIPSIS),
+        );
+        let at = pos2(left, rect.center().y - galley.size().y / 2.0);
+        ui.painter().galley(at, galley, palette.text);
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Prints a sleeve. The painter is clipped to it, so shapes may run off it.
+fn print_sleeve(
+    painter: &egui::Painter,
+    sleeve: Rect,
+    (paper, ink): (egui::Color32, egui::Color32),
+    print: Print,
+) {
+    let side = sleeve.width();
+    let at = |x: f32, y: f32| sleeve.min + vec2(x, y) * side;
+    let line = |width: f32| egui::Stroke::new(width * side, ink);
+    match print {
+        Print::Sun => {
+            painter.circle_filled(at(0.5, 0.56), 0.30 * side, ink);
+            for row in 0..4 {
+                let y = 0.60 + 0.075 * row as f32;
+                let gap = 0.014 + 0.007 * row as f32;
+                let cut = Rect::from_min_max(at(0.0, y), at(1.0, y + gap));
+                // The ground shows through the sun as through a blind.
+                painter.rect_filled(cut, 0.0, paper);
+            }
+        }
+        Print::Blocks => {
+            for (x, y, w, h) in [
+                (0.0, 0.0, 0.5, 0.25),
+                (0.25, 0.25, 0.25, 0.5),
+                (0.75, 0.25, 0.25, 0.25),
+                (0.5, 0.75, 0.5, 0.25),
+            ] {
+                painter.rect_filled(Rect::from_min_max(at(x, y), at(x + w, y + h)), 0.0, ink);
+            }
+        }
+        Print::Stripes => {
+            for step in 0..4 {
+                let x = 0.30 * step as f32 - 0.1;
+                painter.line_segment([at(x - 0.3, 1.1), at(x + 0.5, -0.1)], line(0.11));
+            }
+        }
+        Print::Dots => {
+            for row in 0..5 {
+                for column in 0..5 {
+                    let size = 0.018 + 0.016 * (row + column) as f32 / 1.6;
+                    let spot = at(0.14 + 0.18 * column as f32, 0.14 + 0.18 * row as f32);
+                    painter.circle_filled(spot, size * side, ink);
+                }
+            }
+        }
+        Print::Rings => {
+            for ring in 0..4 {
+                painter.circle_stroke(
+                    at(0.5, 0.5),
+                    (0.08 + 0.12 * ring as f32) * side,
+                    line(0.045),
+                );
+            }
+        }
+        Print::Wedges => {
+            for row in 0..3 {
+                for column in 0..3 {
+                    let (x, y) = (column as f32 / 3.0, row as f32 / 3.0);
+                    let third = 1.0 / 3.0;
+                    let corners = vec![at(x, y), at(x + third, y), at(x, y + third)];
+                    painter.add(egui::Shape::convex_polygon(
+                        corners,
+                        ink,
+                        egui::Stroke::NONE,
+                    ));
+                }
+            }
+        }
+        Print::Peaks => {
+            for row in 0..3 {
+                let y = 0.34 + 0.24 * row as f32;
+                let points = (0..=6)
+                    .map(|step| {
+                        let lift = if step % 2 == 0 { 0.08 } else { -0.14 };
+                        at(step as f32 / 6.0, y + lift)
+                    })
+                    .collect::<Vec<_>>();
+                painter.add(egui::Shape::line(points, line(0.05)));
+            }
+        }
+        Print::Arches => {
+            for arch in 0..3 {
+                let reach = (0.42 - 0.14 * arch as f32) * side;
+                painter.circle_stroke(at(0.5, 0.78), reach, line(0.06));
+            }
+            painter.rect_filled(Rect::from_min_max(at(0.0, 0.78), at(1.0, 0.84)), 0.0, ink);
+        }
+        Print::Quarters => {
+            for (x, y, centre) in [
+                (0.0, 0.0, (0.0, 0.0)),
+                (0.5, 0.0, (1.0, 0.5)),
+                (0.0, 0.5, (0.0, 1.0)),
+                (0.5, 0.5, (0.5, 0.5)),
+            ] {
+                let cell = Rect::from_min_max(at(x, y), at(x + 0.5, y + 0.5));
+                painter
+                    .with_clip_rect(cell.intersect(painter.clip_rect()))
+                    .circle_filled(at(centre.0, centre.1), 0.46 * side, ink);
+            }
+        }
+        Print::Waves => {
+            for row in 0..5 {
+                let y = 0.18 + 0.16 * row as f32;
+                let points = (0..=24)
+                    .map(|step| {
+                        let x = step as f32 / 24.0;
+                        let turn = (x * 1.5 + 0.12 * row as f32) * std::f32::consts::TAU;
+                        at(x, y + 0.05 * turn.sin())
+                    })
+                    .collect::<Vec<_>>();
+                painter.add(egui::Shape::line(points, line(0.028)));
+            }
+        }
+    }
 }
 
 /// A rounded tile whose colour falls from `top` to `foot`.
@@ -764,7 +917,6 @@ fn top_result(
 /// The songs beside the top result, in as many columns as fit, so a wide
 /// window shows more of them and not more of nothing.
 fn best_songs(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {
-    const GAP: f32 = 20.0;
     let Some(page) = &results.tracks else {
         return;
     };
@@ -776,35 +928,70 @@ fn best_songs(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {
             .push(Action::SetSearchFilter(SearchFilter::Songs));
     }
     ui.add_space(4.0);
-    // The covers stand under the title; only a row's ground reaches further.
-    let room = ui.available_width() + SONG_INSET;
-    let fitting = ((room + GAP) / (SONG_COLUMN + GAP)) as usize;
     let columns = page
         .items
         .len()
         .div_ceil(SONG_ROWS)
-        .min(fitting)
+        .min(song_columns_fitting(ui))
         .clamp(1, 3);
-    let width = (room - GAP * (columns as f32 - 1.0)) / columns as f32;
+    song_columns(app, ui, "best", &page.items, columns, SONG_ROWS);
+}
+
+/// The few liked songs that match, in two columns where they fit.
+pub(super) fn liked_hits(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    tracks: &[impl std::borrow::Borrow<crate::api::models::Track>],
+) {
+    let columns = tracks.len().min(song_columns_fitting(ui)).clamp(1, 2);
+    let rows = tracks.len().div_ceil(columns).max(1);
+    song_columns(app, ui, "liked", tracks, columns, rows);
+}
+
+/// The space between two columns of songs.
+const SONG_COLUMN_GAP: f32 = 20.0;
+
+fn song_columns_fitting(ui: &egui::Ui) -> usize {
+    let room = ui.available_width() + SONG_INSET;
+    ((room + SONG_COLUMN_GAP) / (SONG_COLUMN + SONG_COLUMN_GAP)) as usize
+}
+
+/// Songs in `columns` of `rows` each.
+fn song_columns(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    salt: &str,
+    tracks: &[impl std::borrow::Borrow<crate::api::models::Track>],
+    columns: usize,
+    rows: usize,
+) {
+    // The covers stand under the title; only a row's ground reaches further.
+    let room = ui.available_width() + SONG_INSET;
+    let width = (room - SONG_COLUMN_GAP * (columns as f32 - 1.0)) / columns as f32;
     let area = Rect::from_min_size(
         ui.cursor().min - vec2(SONG_INSET, 0.0),
         vec2(room, ui.available_height()),
     );
     let builder = egui::UiBuilder::new()
+        .id_salt(salt)
         .max_rect(area)
         .layout(Layout::left_to_right(Align::Min));
-    ui.scope_builder(builder, |ui| {
-        ui.spacing_mut().item_spacing.x = GAP;
-        for (column, tracks) in page.items.chunks(SONG_ROWS).take(columns).enumerate() {
-            ui.vertical(|ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = SONG_GAP;
-                for (row, track) in tracks.iter().enumerate() {
-                    song(app, ui, column * SONG_ROWS + row, track, false);
-                }
-            });
-        }
-    });
+    // A child of its own: what follows must not start at the inset.
+    let left = ui.cursor().left();
+    let mut child = ui.new_child(builder);
+    child.spacing_mut().item_spacing.x = SONG_COLUMN_GAP;
+    for (column, tracks) in tracks.chunks(rows).take(columns).enumerate() {
+        child.vertical(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = SONG_GAP;
+            for (row, track) in tracks.iter().enumerate() {
+                song(app, ui, column * rows + row, track.borrow(), false);
+            }
+        });
+    }
+    let used = child.min_rect();
+    let used = used.with_min_x(left.min(used.right()));
+    ui.advance_cursor_after_rect(used);
 }
 
 /// A section's title that leads to all there is of its kind.

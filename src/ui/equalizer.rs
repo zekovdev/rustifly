@@ -20,7 +20,7 @@ const SIDE: f32 = 34.0;
 const LOW_HZ: f32 = 20.0;
 const DECADES: f32 = 3.0;
 
-fn hertz(hz: f32) -> String {
+pub(super) fn hertz(hz: f32) -> String {
     if hz >= 1000.0 {
         format!("{}k", (hz / 1000.0).round() as u32)
     } else {
@@ -28,7 +28,7 @@ fn hertz(hz: f32) -> String {
     }
 }
 
-fn decibels(db: f32) -> String {
+pub(super) fn decibels(db: f32) -> String {
     if db.abs() < 0.05 {
         "0 dB".to_owned()
     } else {
@@ -59,7 +59,7 @@ impl Plot {
 
 /// Fills between `line` and the height `base`, `near` at the line's farthest
 /// reach and `far` at the base.
-fn fill_to(line: &[Pos2], base: f32, reach: f32, near: Color32, far: Color32) -> Shape {
+pub(super) fn fill_to(line: &[Pos2], base: f32, reach: f32, near: Color32, far: Color32) -> Shape {
     let mut mesh = Mesh::default();
     for point in line {
         let part = ((point.y - base).abs() / reach).clamp(0.0, 1.0);
@@ -119,7 +119,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
     } else {
         detail.into_owned()
     };
-    widgets::setting_row(ui, &palette, &title, &detail, |ui| {
+    widgets::quiet_row(ui, &palette, &title, &detail, 0.0, |ui| {
         let mut on = app.settings.eq_headroom;
         if widgets::switch(ui, &palette, &title, &mut on).changed() {
             app.actions.push(Action::ToggleEqHeadroom);
@@ -153,11 +153,12 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
     .then(|| app.actions.push(Action::SetBalance(balance)));
 
     let title = gettext(locale, "Mono audio");
-    widgets::setting_row(
+    widgets::quiet_row(
         ui,
         &palette,
         &title,
         &gettext(locale, "Plays the same on both sides."),
+        0.0,
         |ui| {
             let mut on = app.settings.mono;
             if widgets::switch(ui, &palette, &title, &mut on).changed() {
@@ -172,7 +173,7 @@ fn compare(app: &mut App, ui: &mut egui::Ui) {
         return;
     };
     let current = app.output_eq();
-    if !current.on || matches!(current.engine.mode, crate::eq::engine::Mode::Pure) {
+    if !current.on || current.engine.pure() {
         return;
     }
     let id = ui.scope_id().with(("curve-a", app.user_id(), &device));
@@ -575,7 +576,7 @@ fn spectrum(app: &App, ui: &egui::Ui, painter: &egui::Painter, plot: Plot, color
 
 /// A settings row with a slider that fills from its middle. Returns whether
 /// it moved.
-fn level_row(
+pub(super) fn level_row(
     ui: &mut egui::Ui,
     palette: &Palette,
     title: &str,
@@ -585,68 +586,83 @@ fn level_row(
     text: impl Fn(f32) -> String,
 ) -> bool {
     const WIDTH: f32 = 230.0;
-    let before = *value;
-    widgets::setting_row_sized(ui, palette, title, detail, WIDTH, |ui| {
-        let (rect, response) = ui.allocate_exact_size(vec2(WIDTH, 28.0), Sense::click_and_drag());
-        let track = Rect::from_min_max(
-            pos2(rect.left() + 8.0, rect.center().y - 2.0),
-            pos2(rect.right() - 72.0, rect.center().y + 2.0),
-        );
-        if response.double_clicked() {
-            *value = 0.0;
-        } else if response.is_pointer_button_down_on()
-            && let Some(pointer) = response.interact_pointer_pos()
-        {
-            let part = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
-            let wanted = (part * 2.0 - 1.0) * range;
-            // It holds on to the middle.
-            *value = if wanted.abs() < range * 0.05 {
-                0.0
-            } else {
-                (wanted / range * 48.0).round() / 48.0 * range
-            };
-        }
-        if response.has_focus() {
-            ui.memory_mut(|memory| {
-                memory.set_focus_lock_filter(
-                    response.id,
-                    egui::EventFilter {
-                        horizontal_arrows: true,
-                        ..Default::default()
-                    },
-                );
-            });
-            let steps = ui.input_mut(|input| {
-                let up = input.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight);
-                let down = input.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft);
-                up as f32 - down as f32
-            });
-            *value = (*value + steps * range / 24.0).clamp(-range, range);
-        }
-        let near = ui.ctx().animate_bool_with_time(
-            response.id.with("near"),
-            response.hovered() || response.dragged() || response.has_focus(),
-            0.12,
-        );
-        let x = track.center().x + *value / range * track.width() / 2.0;
-        let painter = ui.painter();
-        painter.rect_filled(track, 2.0, palette.surface_active);
-        painter.rect_filled(
-            Rect::from_two_pos(pos2(track.center().x, track.top()), pos2(x, track.bottom())),
-            2.0,
-            palette.accent,
-        );
-        painter.circle_filled(pos2(x, track.center().y), 6.0 + 1.5 * near, palette.text);
-        painter.text(
-            pos2(rect.right(), rect.center().y),
-            Align2::RIGHT_CENTER,
-            text(*value),
-            theme::medium(13.0),
-            palette.secondary,
-        );
-        let spoken = f64::from(*value);
-        response.widget_info(|| egui::WidgetInfo::slider(true, spoken, title));
+    let mut moved = false;
+    widgets::quiet_row(ui, palette, title, detail, WIDTH, |ui| {
+        moved = level_slider(ui, palette, title, value, range, WIDTH, text);
     });
+    moved
+}
+
+/// The slider of such a row on its own, `width` wide with its value.
+pub(super) fn level_slider(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    title: &str,
+    value: &mut f32,
+    range: f32,
+    width: f32,
+    text: impl Fn(f32) -> String,
+) -> bool {
+    let before = *value;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click_and_drag());
+    let track = Rect::from_min_max(
+        pos2(rect.left() + 8.0, rect.center().y - 2.0),
+        pos2(rect.right() - 72.0, rect.center().y + 2.0),
+    );
+    if response.double_clicked() {
+        *value = 0.0;
+    } else if response.is_pointer_button_down_on()
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let part = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        let wanted = (part * 2.0 - 1.0) * range;
+        // It holds on to the middle.
+        *value = if wanted.abs() < range * 0.05 {
+            0.0
+        } else {
+            (wanted / range * 48.0).round() / 48.0 * range
+        };
+    }
+    if response.has_focus() {
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        let steps = ui.input_mut(|input| {
+            let up = input.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight);
+            let down = input.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft);
+            up as f32 - down as f32
+        });
+        *value = (*value + steps * range / 24.0).clamp(-range, range);
+    }
+    let near = ui.ctx().animate_bool_with_time(
+        response.id.with("near"),
+        response.hovered() || response.dragged() || response.has_focus(),
+        0.12,
+    );
+    let x = track.center().x + *value / range * track.width() / 2.0;
+    let painter = ui.painter();
+    painter.rect_filled(track, 2.0, palette.surface_active);
+    painter.rect_filled(
+        Rect::from_two_pos(pos2(track.center().x, track.top()), pos2(x, track.bottom())),
+        2.0,
+        palette.accent,
+    );
+    painter.circle_filled(pos2(x, track.center().y), 6.0 + 1.5 * near, palette.text);
+    painter.text(
+        pos2(rect.right(), rect.center().y),
+        Align2::RIGHT_CENTER,
+        text(*value),
+        theme::medium(13.0),
+        palette.secondary,
+    );
+    let spoken = f64::from(*value);
+    response.widget_info(|| egui::WidgetInfo::slider(true, spoken, title));
     *value != before
 }
 

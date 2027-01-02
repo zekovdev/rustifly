@@ -260,7 +260,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
     if selected > 0 {
-        ui.collapsing(t("DJ-Ausschlüsse", "DJ exclusions"), |ui| {
+        crate::theme::disclosure(ui, t("DJ-Ausschlüsse", "DJ exclusions"), |ui| {
             if theme::choice(
                 ui,
                 false,
@@ -311,7 +311,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
         app.actions.push(Action::EditSet(edit));
     }
     if selected > 0 || !app.draft.batch.targets.is_empty() {
-        ui.collapsing(t("Mehrere Playlists", "Multiple playlists"), |ui| {
+        crate::theme::disclosure(ui, t("Mehrere Playlists", "Multiple playlists"), |ui| {
             multi_add(app, ui)
         });
     }
@@ -451,7 +451,8 @@ fn multi_add(app: &mut App, ui: &mut egui::Ui) {
     let n = b.tracks.len();
     let busy = b.busy();
     let mut pending = 0;
-    ui.collapsing(
+    crate::theme::disclosure(
+        ui,
         format!("{n} {}", t("verschiedene Songs", "distinct songs")),
         |ui| {
             for track in &b.tracks {
@@ -484,7 +485,7 @@ fn multi_add(app: &mut App, ui: &mut egui::Ui) {
                     if count == n {
                         ui.label(label);
                     } else {
-                        ui.collapsing(label, |ui| {
+                        crate::theme::disclosure(ui, label, |ui| {
                             for track in b.tracks.iter().filter(|track| dups.contains(&track.uri)) {
                                 ui.label(&track.name);
                             }

@@ -21,17 +21,29 @@ pub(super) fn panel(app: &mut App, ui: &mut egui::Ui) -> bool {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.;
         for (mode, label) in modes {
-            if theme::soft_button(ui, &palette, None, label, e.mode == mode).clicked() {
+            if theme::soft_button(ui, &palette, None, label, !e.tune.on && e.mode == mode).clicked()
+            {
                 e.mode = mode;
+                e.tune.on = false;
             }
         }
     });
     ui.add_space(10.);
     let mut classic = false;
-    if e.mode == Mode::Pure {
+    if e.tune.on {
+        ui.label(
+            egui::RichText::new(tr(
+                de,
+                "Rustifly Tune ist aktiv. Diese Bänder und Effekte ruhen so lange.",
+                "Rustifly Tune is active. These bands and effects rest meanwhile.",
+            ))
+            .font(theme::regular(14.))
+            .color(palette.secondary),
+        );
+    } else if e.mode == Mode::Pure {
         ui.label(egui::RichText::new(tr(de,
-            "EQ, Korrektur, Balance und Effekte sind aus. Lautstärke und Quellformat bleiben erhalten.",
-            "EQ, correction, balance and effects are off. Volume and source format are preserved.")).font(theme::regular(14.)).color(palette.secondary));
+            "EQ, Korrektur, Balance und Effekte sind aus. Lautstärke und Quellformat bleiben erhalten. Mit Soloist werden auch Windows- und Treibereffekte umgangen, wenn das Gerät es erlaubt.",
+            "EQ, correction, balance and effects are off. Volume and source format are preserved. With Soloist, Windows and driver effects are bypassed too where the device allows it.")).font(theme::regular(14.)).color(palette.secondary));
     } else {
         let id = ui
             .scope_id()
@@ -67,7 +79,7 @@ pub(super) fn panel(app: &mut App, ui: &mut egui::Ui) -> bool {
         app.actions.push(Action::SetAudioEngine(Box::new(e)));
     }
     #[cfg(all(windows, feature = "soloist-native-audio"))]
-    if e.mode == Mode::Pure || app.settings.exclusive_output {
+    if e.pure() || app.settings.exclusive_output {
         ui.add_space(12.);
         let title = "WASAPI Exclusive";
         let detail = if app.settings.audio_device.is_some() {
@@ -138,7 +150,7 @@ fn effects(ui: &mut egui::Ui, p: &Palette, de: bool, e: &mut Engine) {
     .enumerate()
     {
         ui.push_id(name, |ui| {
-            widgets::setting_row_sized(ui, p, name, detail, 260., |ui| {
+            widgets::quiet_row(ui, p, name, detail, 260., |ui| {
                 ui.horizontal(|ui| {
                     widgets::switch(ui, p, name, &mut e.effects[index]);
                     ui.add_enabled_ui(e.effects[index], |ui| {
@@ -543,6 +555,7 @@ fn bands(app: &mut App, ui: &mut egui::Ui, de: bool, engine: &mut Engine, param:
     // the continuous trace includes the overlap between adjacent filters.
     let preview = Engine {
         mode: Mode::Studio,
+        tune: Default::default(),
         graphic_on: !param,
         parametric_on: param,
         ..*e

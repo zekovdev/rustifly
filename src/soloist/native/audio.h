@@ -4,9 +4,9 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
-using Control = uint32_t (*)(void *); // bit 0: stop; bit 1: playing
+using Control = uint32_t (*)(void *); // bit 0: stop; bit 1: playing; bit 2: pure
 using Process = void (*)(void *, float *, size_t, uint32_t);
-using Event = void (*)(void *, uint32_t); // 1: routed, 2: reset, 3: failure, 4: ordinary output
+using Event = void (*)(void *, uint32_t); // 1: routed, 2: reset, 3: failure, 4: ordinary output, 8/9: shared/raw stream
 #ifdef _WIN32
 using Endpoint = void (*)(void *, const wchar_t *, size_t);
 extern "C" int rustifly_soloist_audio(uint32_t, void *, Control, Process, Event, void *, Endpoint);

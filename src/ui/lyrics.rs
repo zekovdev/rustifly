@@ -1131,7 +1131,7 @@ fn big_cover(app: &mut App, ui: &mut egui::Ui, column: Rect, align: Align) {
         radius,
     );
     if app.settings.lyrics_visualizer && !app.motion.reduced() && now.local && now.playing {
-        let wave = super::pulse::read(ui.ctx()).wave;
+        let wave = super::pulse::read(app, ui.ctx()).wave;
         let stride = cover.width() * 0.84 / wave.len() as f32;
         for (i, level) in wave
             .into_iter()

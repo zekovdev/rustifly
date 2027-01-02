@@ -5,6 +5,7 @@ use super::{
     presets::{Fine, Focus, Relief},
 };
 use serde::{Deserialize, Serialize};
+use std::f32::consts::FRAC_1_SQRT_2;
 
 pub const CENTRES: [f32; 31] = [
     20., 25., 31.5, 40., 50., 63., 80., 100., 125., 160., 200., 250., 315., 400., 500., 630., 800.,
@@ -70,6 +71,213 @@ impl Peak {
             a2: (1. - alpha / a) / a0,
             ..Default::default()
         });
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    #[default]
+    Peak,
+    LowShelf,
+    HighShelf,
+}
+
+/// One point of the Tune page.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Filter {
+    pub on: bool,
+    pub kind: Kind,
+    pub hz: f32,
+    pub db: f32,
+    pub q: f32,
+}
+impl Default for Filter {
+    fn default() -> Self {
+        Self::new(false, Kind::Peak, 1000., 0., FRAC_1_SQRT_2)
+    }
+}
+
+impl Filter {
+    const fn new(on: bool, kind: Kind, hz: f32, db: f32, q: f32) -> Self {
+        Self {
+            on,
+            kind,
+            hz,
+            db,
+            q,
+        }
+    }
+    fn clean(self) -> Self {
+        let peak = Peak {
+            hz: self.hz,
+            db: self.db,
+            q: self.q,
+        }
+        .clean();
+        Self {
+            hz: peak.hz,
+            db: peak.db,
+            q: peak.q,
+            ..self
+        }
+    }
+    fn append(self, rate: f64, bank: &mut Vec<Biquad>) {
+        if !self.on {
+            return;
+        }
+        let (hz, db, q) = (self.hz, self.db, self.q);
+        if self.kind == Kind::Peak {
+            Peak { hz, db, q }.append(rate, bank);
+        } else if db != 0. && f64::from(hz) < 0.5 * rate {
+            bank.push(Biquad::shelf(
+                self.kind == Kind::HighShelf,
+                hz.into(),
+                q.into(),
+                db.into(),
+                rate,
+            ));
+        }
+    }
+}
+
+/// Boosts down here carry the energy that overloads an output.
+fn mark_boost(hz: f32, db: f32, filters: &mut [Biquad]) {
+    for filter in filters {
+        filter.boost = hz <= 160. && db > 0.;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Loudness {
+    Quiet,
+    #[default]
+    Balanced,
+    Loud,
+}
+
+/// A sound of its own beside the three modes: ten free filters and three
+/// broad controls. While it is on, no other curve or effect is added.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tune {
+    pub on: bool,
+    /// The curve alone; the stage and the level have their own switches.
+    pub eq: bool,
+    pub filters: [Filter; FILTERS],
+    pub bass: f32,
+    pub voice: f32,
+    pub treble: f32,
+    pub spatial: bool,
+    /// Virtual speakers for headphones, or a wider stage for real ones.
+    pub headphones: bool,
+    /// Degrees from the front to each virtual speaker.
+    pub angle: f32,
+    pub strength: f32,
+    pub width: f32,
+    pub smart: bool,
+    pub level: f32,
+    pub loudness: Loudness,
+}
+impl Default for Tune {
+    fn default() -> Self {
+        Self::ZEKOVDEV
+    }
+}
+
+impl Tune {
+    /// zekovdev's own tuning for music.
+    pub const ZEKOVDEV: Self = Self {
+        on: false,
+        eq: true,
+        filters: [
+            Filter::new(true, Kind::LowShelf, 60., 7., 0.7),
+            Filter::new(true, Kind::Peak, 105., 1.5, 1.),
+            Filter::new(true, Kind::Peak, 650., 1.5, 1.),
+            Filter::new(true, Kind::Peak, 6000., -3., 3.),
+            Filter::new(true, Kind::Peak, 8000., -5., 2.),
+            Filter::new(true, Kind::Peak, 200., -3., 1.),
+            Filter::new(true, Kind::HighShelf, 12000., -2., 0.7),
+            Filter::new(false, Kind::Peak, 4000., 0., FRAC_1_SQRT_2),
+            Filter::new(false, Kind::Peak, 8000., 0., FRAC_1_SQRT_2),
+            Filter::new(false, Kind::Peak, 16000., 0., FRAC_1_SQRT_2),
+        ],
+        bass: 12.,
+        voice: 0.,
+        treble: 0.,
+        spatial: false,
+        headphones: true,
+        angle: 30.,
+        strength: 0.5,
+        width: 0.3,
+        smart: false,
+        level: 0.5,
+        loudness: Loudness::Balanced,
+    };
+
+    /// Ten bells on the usual bands, an octave wide.
+    pub fn bands(bands_db: [f32; FILTERS]) -> Self {
+        let mut tuning = Self {
+            bass: 0.,
+            ..Self::ZEKOVDEV
+        };
+        for ((filter, hz), db) in tuning.filters.iter_mut().zip(super::BANDS).zip(bands_db) {
+            *filter = Filter::new(true, Kind::Peak, hz, db, 1.41);
+        }
+        tuning
+    }
+
+    /// This curve with the switches, stage and level of `other`.
+    pub fn curve_for(self, other: Self) -> Self {
+        Self {
+            filters: self.filters,
+            bass: self.bass,
+            voice: self.voice,
+            treble: self.treble,
+            ..other
+        }
+    }
+
+    pub fn clean(self) -> Self {
+        let level = |db| finite(db, -RANGE_DB, RANGE_DB, 0.);
+        Self {
+            filters: self.filters.map(Filter::clean),
+            bass: level(self.bass),
+            voice: level(self.voice),
+            treble: level(self.treble),
+            angle: finite(self.angle, 10., 90., 30.),
+            strength: finite(self.strength, 0., 1., 0.5),
+            width: finite(self.width, 0., 1., 0.3),
+            level: finite(self.level, 0., 1., 0.5),
+            ..self
+        }
+    }
+
+    fn append(&self, rate: f64, bank: &mut Vec<Biquad>) {
+        for filter in self.filters {
+            let from = bank.len();
+            filter.append(rate, bank);
+            if filter.kind != Kind::HighShelf {
+                mark_boost(filter.hz, filter.db, &mut bank[from..]);
+            }
+        }
+        // The bass bell follows a measured curve. Voice and treble have the
+        // same width, placed by ear.
+        for (hz, db) in [(80., self.bass), (2000., self.voice), (8000., self.treble)] {
+            let from = bank.len();
+            Peak { hz, db, q: 0.7 }.append(rate, bank);
+            mark_boost(hz, db, &mut bank[from..]);
+        }
+    }
+
+    /// The response without any level adjustment, for drawing.
+    pub(crate) fn curve(self, rate: u32) -> super::Curve {
+        let mut filters = Vec::with_capacity(FILTERS + 3);
+        self.append(rate.into(), &mut filters);
+        super::Curve {
+            preamp_db: 0.,
+            filters,
+        }
     }
 }
 
@@ -170,6 +378,8 @@ pub struct Engine {
     pub width: f32,
     pub presence: f32,
     pub loudness: f32,
+    #[serde(alias = "sonar")]
+    pub tune: Tune,
 }
 impl Default for Engine {
     fn default() -> Self {
@@ -190,10 +400,16 @@ impl Default for Engine {
             width: 0.32,
             presence: 0.4,
             loudness: 0.35,
+            tune: Tune::default(),
         }
     }
 }
 impl Engine {
+    /// Whether the sound passes through untouched.
+    pub fn pure(&self) -> bool {
+        self.mode == Mode::Pure && !self.tune.on
+    }
+
     pub(super) fn effective(mut self) -> Self {
         for (on, value) in self.effects.into_iter().zip([
             &mut self.bass,
@@ -219,6 +435,7 @@ impl Engine {
         ] {
             *value = finite(*value, 0., 1., 0.);
         }
+        self.tune = self.tune.clean();
         self
     }
     /// Resolve only the requested editor. Its own switch can be off during
@@ -262,8 +479,14 @@ impl Engine {
         ten: &[f32; 10],
         correction: Option<Correction>,
     ) -> f64 {
-        if self.mode == Mode::Pure {
+        if self.pure() {
             return 0.;
+        }
+        if self.tune.on {
+            if on && self.tune.eq {
+                self.tune.append(rate, bank);
+            }
+            return self.append_correction(bank, rate, correction);
         }
         if on && self.graphic_on {
             self.append_graphic(bank, rate, ten);
@@ -285,6 +508,15 @@ impl Engine {
             }
             .append(rate, bank);
         }
+        self.append_correction(bank, rate, correction)
+    }
+
+    fn append_correction(
+        &self,
+        bank: &mut Vec<Biquad>,
+        rate: f64,
+        correction: Option<Correction>,
+    ) -> f64 {
         if let Some(profile) = correction.filter(|_| self.correction_on) {
             let profile = profile.active();
             for p in profile.filters {
@@ -395,6 +627,7 @@ impl Space {
     pub(super) fn new(e: Engine, rate: f64, volume: f64) -> Option<Self> {
         let e = e.effective();
         if e.mode != Mode::Immersive
+            || e.tune.on
             || (e.bass == 0. && e.width == 0. && e.loudness == 0. && e.presence == 0.)
         {
             return None;
