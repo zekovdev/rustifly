@@ -223,7 +223,7 @@ See [settings and files](docs/_reference/settings-and-files.md) for storage loca
 
 No dates, and plans can change.
 
-- Measure 3.2 against Spotifast and Spotify with the same song.
+- Measure 3.2 against both other players with the same song.
 - Use less CPU while scrolling and while lyrics are open.
 - Design a way to browse local files inside Rustifly.
 
