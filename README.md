@@ -7,7 +7,7 @@
 
 <p align="center">
   <strong>A native Spotify player for Windows.</strong><br>
-  Built in Rust with synced lyrics, lossless playback and a separate EQ for each device.
+  Built in Rust, without a browser inside. Synced lyrics, lossless playback through Soloist and a serious equalizer.
 </p>
 
 <p align="center">
@@ -23,25 +23,50 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/zekovdev/rustifly/actions/workflows/ci.yml"><img src="https://github.com/zekovdev/rustifly/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="https://github.com/zekovdev/rustifly/releases/latest"><img src="https://img.shields.io/github/v/release/zekovdev/rustifly?label=release&color=1ed760" alt="Latest release"></a>
+  <a href="https://github.com/zekovdev/rustifly/releases"><img src="https://img.shields.io/github/downloads/zekovdev/rustifly/total?color=555" alt="Total downloads"></a>
+</p>
+
+<p align="center">
   <sub><a href="#start-listening">Setup</a> &nbsp;·&nbsp;
   <a href="#features">Features</a> &nbsp;·&nbsp;
   <a href="#windows-benchmarks">Benchmarks</a> &nbsp;·&nbsp;
+  <a href="#roadmap">Roadmap</a> &nbsp;·&nbsp;
   <a href="#faq">FAQ</a> &nbsp;·&nbsp;
   <a href="#contributing">Contribute</a></sub>
 </p>
 
-https://github.com/user-attachments/assets/5422c0aa-6116-4d95-9e45-aa7e5db878cc
+<p align="center">
+  <img src="docs/assets/images/tour.webp" width="900" alt="A tour of Rustifly: Home with covers and mixes, a filter dragged across the curve in Rustifly Tune, and synced lyrics in full screen.">
+</p>
 
 <p align="center">
-  <sub><a href="https://github.com/zekovdev/rustifly/releases/tag/v3.2.0">What’s new</a> &nbsp;·&nbsp;
+  <sub>Recorded in the built-in demo with invented artists and covers. &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">What’s new</a> &nbsp;·&nbsp;
   <a href="https://github.com/zekovdev/rustifly/issues/new/choose">Report a bug</a></sub>
 </p>
 
 <h2 align="center"><a name="start-listening"></a>Start listening</h2>
 
-1. **Get Rustifly.** Run the [Windows installer](https://github.com/zekovdev/rustifly/releases/download/v3.2.0/rustifly-v3.2.0-x86_64-pc-windows-msvc.msi) (13.73 MiB) or extract the entire [portable ZIP](https://github.com/zekovdev/rustifly/releases/download/v3.2.0/rustifly-v3.2.0-x86_64-pc-windows-msvc.zip) (16.20 MiB) and open `rustifly.exe`. If you’re on 2.x, install 3.2.0 manually. Windows may show a warning because the signing certificate is self-signed.
-2. **Connect Spotify.** With a Spotify Premium account, [create an app in the Spotify dashboard](https://developer.spotify.com/dashboard). Select **Web API** and add `http://127.0.0.1:8989/login` as the redirect URI.
-3. **Sign in.** Paste only the **Client ID** into Rustifly. Keep the client secret private. Finish signing in through your browser, then use the built-in player or choose **Set up Soloist** for lossless audio where available.
+You need Windows x64 and Spotify Premium. Spotify asks every listener to register the app once, which takes about two minutes and no code.
+
+1. **Install.** Run the [installer](https://github.com/zekovdev/rustifly/releases/download/v3.2.0/rustifly-v3.2.0-x86_64-pc-windows-msvc.msi) (13.73 MiB), or extract the whole [portable ZIP](https://github.com/zekovdev/rustifly/releases/download/v3.2.0/rustifly-v3.2.0-x86_64-pc-windows-msvc.zip) (16.20 MiB) and open `rustifly.exe`.
+2. **Register.** In the [Spotify dashboard](https://developer.spotify.com/dashboard), choose **Create app**, tick **Web API** and add this redirect URI:
+
+   ```
+   http://127.0.0.1:8989/login
+   ```
+
+3. **Sign in.** Copy the **Client ID** into Rustifly and approve access in your browser. Never paste the client secret anywhere.
+4. **Play.** Choose **Set up Soloist** for lossless audio where available, or use the built-in player.
+
+<details>
+<summary><strong>Windows shows a warning, or you’re coming from 2.x</strong></summary>
+
+The signing certificate is self-signed, so Windows may warn you. Compare the file with `checksums.txt` from the [release](https://github.com/zekovdev/rustifly/releases/tag/v3.2.0) first. [SECURITY.md](SECURITY.md#check-a-download) has the command. From 2.x, install 3.2.0 manually.
+
+</details>
 
 <p align="center">
   <sub><a href="docs/_guide/getting-started.md#sign-in">Sign in</a> &nbsp;·&nbsp;
@@ -50,6 +75,20 @@ https://github.com/user-attachments/assets/5422c0aa-6116-4d95-9e45-aa7e5db878cc
 </p>
 
 <h2 align="center"><a name="features"></a>Features</h2>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/images/tune.webp" alt="A filter dragged across the curve in Rustifly Tune"><br><strong>Rustifly Tune.</strong> Ten free filters on one curve.</td>
+    <td width="50%"><img src="docs/assets/images/lyrics.webp" alt="Synced lyrics in full screen"><br><strong>Lyrics.</strong> Side panel, full screen or a second display.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/assets/images/home.webp" alt="Scrolling through Home"><br><strong>Home.</strong> Your picks, playlists and mixes.</td>
+    <td><picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/images/home-light.webp"><img src="docs/assets/images/looks.webp" alt="Rustifly in another look"></picture><br><strong>Looks.</strong> Light, dark and six looks.</td>
+  </tr>
+</table>
+
+<details>
+<summary><strong>All features</strong></summary>
 
 | In Rustifly | What you can do |
 |:--|:--|
@@ -66,6 +105,8 @@ https://github.com/user-attachments/assets/5422c0aa-6116-4d95-9e45-aa7e5db878cc
 | **Queue** | Reorder tracks, try Smart Queue on your local queue or save the current song and upcoming tracks as a private playlist. |
 | **Devices** | Play on your PC or control other devices with Spotify Connect. Google Cast and Sonos are supported too. |
 | **Desktop** | Switch themes, fonts and library layouts. Use media keys, the system tray, autostart and the command line. |
+
+</details>
 
 <details>
 <summary><strong>Try a second set of lyrics</strong></summary>
@@ -89,6 +130,12 @@ The background stays still when playback pauses, the window is in the background
   <a href="docs/_reference/settings-and-files.md">Settings</a></sub>
 </p>
 
+<h2 align="center"><a name="which-app"></a>Rustifly or the official app?</h2>
+
+**Stay with Spotify’s app** if you use offline downloads, Jam, Spotify’s AI DJ, Smart Shuffle, Canvas or audiobooks, or if you have a free account. Rustifly has none of these.
+
+**Try Rustifly** if you want a player that used 64.73 MiB of private working set where Spotify used 732.92 MiB ([3.0.1, one PC](#windows-benchmarks)), a parametric equalizer, lyrics on a second display and code you can read.
+
 <h2 align="center"><a name="windows-benchmarks"></a>Windows benchmarks</h2>
 
 <p align="center">
@@ -103,6 +150,8 @@ The background stays still when playback pauses, the window is in the background
 On this PC, **Rustifly** showed controls and covers first (**384 ms**). **Spotifast** opened its first window first (**194 ms**) and used the least CPU and GPU during the 9.5-second foreground run. All three used the same track, account and output device.
 
 The charts show **private working set**, the private pages resident in RAM. Rustifly 3.0.1 had the lowest median at 64.73 MiB. Its committed memory was 201.14 MiB. Windows can evict pages while their memory stays allocated. Hardware, settings and library size affect both figures.
+
+**Since then.** 3.2.0 stopped redrawing for level meters that aren’t on screen. On Home with music, GPU use went from 1.009% to 0.082% and CPU use from 0.155% to 0.041% of the whole PC. That is one 12-second run each on the same PC, with development builds from just before and after the change. A new comparison with the other players is still to come.
 
 <details>
 <summary><strong>Compare startup, disk space, RAM, CPU and GPU</strong></summary>
@@ -164,18 +213,21 @@ Follow the [Soloist setup guide](docs/_reference/soloist.md), then open **Studio
 </details>
 
 <details>
-<summary><strong>Which Spotify features are missing?</strong></summary>
-
-Rustifly doesn’t support offline downloads, Spotify’s AI DJ, Jam, creating a Blend, Smart Shuffle, Canvas videos, audiobooks or free-account playback. Rustifly DJ is a separate discovery feature.
-
-</details>
-
-<details>
 <summary><strong>Where are my settings and listening history stored?</strong></summary>
 
 See [settings and files](docs/_reference/settings-and-files.md) for storage locations and the [privacy guide](docs/_reference/privacy.md) for how Rustifly handles your data. Keep credentials, logs and personal listening history out of issues and commits.
 
 </details>
+
+<h2 align="center"><a name="roadmap"></a>Roadmap</h2>
+
+No dates, and plans can change.
+
+- Measure 3.2 against Spotifast and Spotify with the same song.
+- Use less CPU while scrolling and while lyrics are open.
+- Design a way to browse local files inside Rustifly.
+
+Finished work is in the [changelog](CHANGELOG.md). Ideas belong in an [issue](https://github.com/zekovdev/rustifly/issues/new/choose).
 
 <h2 align="center"><a name="contributing"></a>Contributing</h2>
 
@@ -185,7 +237,7 @@ See [settings and files](docs/_reference/settings-and-files.md) for storage loca
   <a href="docs/_reference/translating.md">Translate</a></sub>
 </p>
 
-1. Read the [contribution license](LICENSE) and [contribution guide](CONTRIBUTING.md). Keep the credit, official link and unofficial fork notice at the top of your README.
+1. Read the [contribution license](LICENSE), the [contribution guide](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). Keep the credit, official link and unofficial fork notice at the top of your README.
 2. Make a branch in your fork and [test your changes](#development).
 3. Open a [pull request](https://github.com/zekovdev/rustifly/compare) against `zekovdev/rustifly:main`. Only [zekovdev](https://github.com/zekovdev) approves changes to the official project.
 

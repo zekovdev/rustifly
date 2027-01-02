@@ -158,7 +158,8 @@ Review evidence lives in the pull request, never in the repository. Attach
 captures and recordings to the pull request description, or to a comment when
 you update them, by dragging the files into GitHub's editor. Do not commit
 screenshots, comparison pages or recordings, under `docs/assets/` or anywhere
-else. Run the review evidence check below to catch stray files.
+else. The product pictures shown in the README are the only exception. Run the
+review evidence check below to catch stray files.
 If an interface change has no visible effect, explain why in your pull request.
 
 Use actual before-and-after captures, from demo mode where possible. Match the
