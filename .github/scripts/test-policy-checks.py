@@ -318,7 +318,7 @@ class ContributionPolicyTest(unittest.TestCase):
         self.assertIn("https://github.com/zekovdev/rustifly/blob/main/LICENSE", template)
         self.assertIn("Rustifly by zekovdev", template)
 
-    @unittest.skipUnless((root / ".github/workflows").exists(), "No release workflows in contribution forks")
+    @unittest.skipUnless((root / ".github/workflows/release.yml").exists(), "No release workflows in contribution forks")
     def test_private_workflows_do_not_publish_releases(self):
         workflows = self.root / ".github/workflows"
         release = (workflows / "release.yml").read_text(encoding="utf-8")
