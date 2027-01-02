@@ -85,7 +85,9 @@ fn no_file_carries_the_old_name() {
             // parent directory can contain a competitor's name. Keep checking
             // the relative filename and the rest of the bytecode as usual.
             if path.extension().is_some_and(|ext| ext == "pyc") && dir.ends_with("__pycache__") {
-                text = text.replace(&root.to_string_lossy().to_lowercase(), "");
+                // Python may mix Windows separators in the same filename.
+                let checkout = root.to_string_lossy().to_lowercase().replace('\\', "/");
+                text = text.replace('\\', "/").replace(&checkout, "");
             }
             let filename = relative.to_lowercase().replace('\\', "/");
             let mut in_benchmark = matches!(
