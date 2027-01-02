@@ -1066,15 +1066,9 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
             }
             SliderEvent::None => {}
         }
-        let volume_icon = match shown {
-            0 => Icon::VolumeX,
-            1..=33 => Icon::Volume,
-            34..=66 => Icon::Volume1,
-            _ => Icon::Volume2,
-        };
         if theme::icon_button(
             ui,
-            volume_icon,
+            theme::volume_icon(shown),
             18.0,
             palette.secondary,
             palette.text,

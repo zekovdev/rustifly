@@ -256,7 +256,7 @@ pub fn radio(app: &mut App, ui: &mut egui::Ui, seed: &str) {
                         ),
                         (
                             Direction::Surprise,
-                            Icon::Sparkles,
+                            Icon::Dice,
                             gettext(locale, "Surprise me"),
                         ),
                         (

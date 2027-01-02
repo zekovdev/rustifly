@@ -816,6 +816,7 @@ fastframe_icons::icons! {
         Compass => "compass",
         Copy => lucide "copy",
         Disc => "disc-3",
+        Storage => "storage",
         Ellipsis => lucide "ellipsis",
         Expand => "expand",
         Eye => "eye",
@@ -828,6 +829,7 @@ fastframe_icons::icons! {
         Heart => "heart",
         HeartFilled => "heart-filled",
         House => "house",
+        HouseActive => "house-active",
         Info => lucide "info",
         Laptop => "laptop",
         Library => "library",
@@ -840,7 +842,7 @@ fastframe_icons::icons! {
         Loader => "loader-circle",
         Lock => lucide "lock",
         LogOut => lucide "log-out",
-        Mic => lucide "mic",
+        Mic => "lyrics",
         Minus => lucide "minus",
         Monitor => lucide "monitor",
         Moon => lucide "moon",
@@ -868,7 +870,10 @@ fastframe_icons::icons! {
         SkipForward => "skip-forward",
         SkipForwardFilled => "skip-forward-filled",
         Smartphone => lucide "smartphone",
-        Sparkles => "sparkles",
+        Dj => "dj",
+        Appearance => "appearance",
+        Dice => "dice",
+        Sliders => "sliders",
         Speaker => "speaker",
         Square => "square",
         SquarePen => lucide "square-pen",
@@ -881,12 +886,21 @@ fastframe_icons::icons! {
         Users => lucide "users",
         Volume => "volume",
         Volume1 => "volume-1",
-        Volume2 => lucide "volume-2",
-        VolumeX => lucide "volume-x",
+        Volume2 => "volume-2",
+        VolumeX => "volume-x",
         Watch => "watch",
         WifiOff => "wifi-off",
         X => lucide "x",
         Zap => "zap",
+    }
+}
+
+pub fn volume_icon(percent: u8) -> Icon {
+    match percent {
+        0 => Icon::VolumeX,
+        1..=33 => Icon::Volume,
+        34..=66 => Icon::Volume1,
+        _ => Icon::Volume2,
     }
 }
 
@@ -2205,6 +2219,20 @@ pub(crate) mod tests {
                 );
             }
             assert!(options.subpixel_binning);
+        }
+    }
+
+    #[test]
+    fn volume_icons_follow_the_player_thresholds() {
+        assert_eq!(volume_icon(0), Icon::VolumeX);
+        for percent in 1..=33 {
+            assert_eq!(volume_icon(percent), Icon::Volume);
+        }
+        for percent in 34..=66 {
+            assert_eq!(volume_icon(percent), Icon::Volume1);
+        }
+        for percent in 67..=100 {
+            assert_eq!(volume_icon(percent), Icon::Volume2);
         }
     }
 

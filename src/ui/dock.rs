@@ -150,6 +150,11 @@ fn place(
     } else {
         palette.secondary
     };
+    let icon = if here && matches!(icon, Icon::House) {
+        Icon::HouseActive
+    } else {
+        icon
+    };
     let response = button(ui, palette, icon, label, here, color);
     if here {
         *open = Some(response.rect);
@@ -416,7 +421,7 @@ fn covers(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                     .and_then(|t| t.folder(row, app, &unnamed));
                 let list = tree.as_ref().and_then(|t| t.playlist(row)).unwrap_or(row);
                 let (title, image, icon) = match index {
-                    0 => ("Rustifly DJ", None, Icon::Sparkles),
+                    0 => ("Rustifly DJ", None, Icon::Dj),
                     1 => ("Liked Songs", None, Icon::Heart),
                     _ if folder.is_some() => {
                         let (_, name, closed) = folder.unwrap();
