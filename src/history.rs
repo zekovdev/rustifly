@@ -34,7 +34,7 @@ pub fn counts_after(duration_ms: u32) -> std::time::Duration {
 /// The plays made here, newest first.
 #[derive(Default)]
 pub struct History {
-    plays: Vec<PlayHistory>,
+    plays: Arc<Vec<PlayHistory>>,
     /// Set when the in-memory list differs from the file.
     dirty: bool,
     /// Set by the file writer when a handed-over write failed.
@@ -49,13 +49,24 @@ impl History {
             .and_then(|text| serde_json::from_str::<Vec<PlayHistory>>(&text).ok())
             .unwrap_or_default();
         Self {
-            plays,
+            plays: Arc::new(plays),
             ..Self::default()
         }
     }
 
     pub fn plays(&self) -> &[PlayHistory] {
         &self.plays
+    }
+
+    /// Until the server contributes rows, the on-disk order usually already
+    /// matches the view. A clock change or an imported file can break that
+    /// invariant, in which case use the same stable merge as before.
+    pub(crate) fn view(&self, remote: &[PlayHistory]) -> Arc<Vec<PlayHistory>> {
+        if remote.is_empty() && self.plays.iter().map(play_time).is_sorted_by(|a, b| a >= b) {
+            Arc::clone(&self.plays)
+        } else {
+            Arc::new(merged(&self.plays, remote))
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -74,7 +85,7 @@ impl History {
         if !std::mem::take(&mut self.dirty) && !failed {
             return;
         }
-        match serde_json::to_string(&self.plays) {
+        match serde_json::to_string(self.plays()) {
             Ok(text) => {
                 // Replaced whole, as settings are: the history is written
                 // when the session ends, and a shutdown that cuts the write
@@ -97,7 +108,8 @@ impl History {
 
     /// Writes down that `track` was played at `at`, newest first.
     pub fn record(&mut self, track: Track, at: jiff::Timestamp) {
-        self.plays.insert(
+        let plays = Arc::make_mut(&mut self.plays);
+        plays.insert(
             0,
             PlayHistory {
                 track,
@@ -105,7 +117,7 @@ impl History {
                 context: None,
             },
         );
-        self.plays.truncate(KEPT);
+        plays.truncate(KEPT);
         self.dirty = true;
     }
 
@@ -113,7 +125,7 @@ impl History {
         if self.plays.is_empty() {
             return;
         }
-        self.plays.clear();
+        self.plays = Arc::default();
         self.dirty = true;
     }
 }
@@ -147,6 +159,13 @@ pub fn played_track(now: &crate::app::NowPlaying) -> Track {
     }
 }
 
+fn play_time(play: &PlayHistory) -> Option<i64> {
+    play.played_at
+        .as_deref()
+        .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+        .map(|at| at.as_second())
+}
+
 /// Merges local and Spotify history, newest first.
 ///
 /// A play Spotify reports within the duplicate window of one made here is
@@ -154,29 +173,26 @@ pub fn played_track(now: &crate::app::NowPlaying) -> Track {
 /// merged with each other: each is its own listen, however close together
 /// they start. Entries without a timestamp sort to the end.
 pub fn merged(local: &[PlayHistory], remote: &[PlayHistory]) -> Vec<PlayHistory> {
-    let time = |play: &PlayHistory| {
-        play.played_at
-            .as_deref()
-            .and_then(|at| at.parse::<jiff::Timestamp>().ok())
-            .map(|at| at.as_second())
-    };
     // The plays made here that no report from Spotify has matched yet.
     let mut unmatched: HashMap<&str, Vec<i64>> = HashMap::new();
-    let mut out: Vec<(Option<i64>, PlayHistory)> = Vec::new();
+    // Sort references, not the potentially large nested album/artist records.
+    let mut out = Vec::with_capacity(local.len() + remote.len());
     for play in local {
-        let at = time(play);
-        if let Some(at) = at {
+        let at = play_time(play);
+        if !remote.is_empty()
+            && let Some(at) = at
+        {
             unmatched
                 .entry(play.track.uri.as_str())
                 .or_default()
                 .push(at);
         }
-        out.push((at, play.clone()));
+        out.push((at, play));
     }
     // Each play made here stands for at most one report. Taken oldest
     // first, a report goes to the earliest play made here it can be, so a
     // song played back to back pairs up in order.
-    let mut reports: Vec<_> = remote.iter().map(|play| (time(play), play)).collect();
+    let mut reports: Vec<_> = remote.iter().map(|play| (play_time(play), play)).collect();
     reports.sort_by_key(|&(at, _)| at);
     for (at, play) in reports {
         // Spotify dates a play when it ends, Rustifly when it counts, so a
@@ -194,7 +210,7 @@ pub fn merged(local: &[PlayHistory], remote: &[PlayHistory]) -> Vec<PlayHistory>
             times.swap_remove(earliest);
             continue;
         }
-        out.push((at, play.clone()));
+        out.push((at, play));
     }
     out.sort_by(|a, b| match (a.0, b.0) {
         (Some(a), Some(b)) => b.cmp(&a),
@@ -202,7 +218,7 @@ pub fn merged(local: &[PlayHistory], remote: &[PlayHistory]) -> Vec<PlayHistory>
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (None, None) => std::cmp::Ordering::Equal,
     });
-    out.into_iter().map(|(_, play)| play).collect()
+    out.into_iter().map(|(_, play)| play.clone()).collect()
 }
 
 #[cfg(test)]
@@ -226,6 +242,32 @@ mod tests {
         let mut heard = play(uri, at);
         heard.track.duration_ms = seconds * 1000;
         heard
+    }
+
+    #[test]
+    fn shared_recents_preserve_order_and_snapshot_isolation() {
+        let mut history = History {
+            plays: Arc::new(vec![
+                play("new", "2026-03-01T10:01:00Z"),
+                play("same", "2026-03-01T10:01:00Z"),
+                play("old", "2026-03-01T10:00:00Z"),
+                play("unknown", "bad"),
+            ]),
+            ..Default::default()
+        };
+        let view = history.view(&[]);
+        assert!(Arc::ptr_eq(&view, &history.plays));
+        assert_eq!(*view, merged(history.plays(), &[]));
+        history.record(Track::default(), "2025-01-01T00:00:00Z".parse().unwrap());
+        assert_eq!(view.len(), 4);
+        let reordered = history.view(&[]);
+        assert_eq!(*reordered, merged(history.plays(), &[]));
+        assert_eq!(reordered[0].track.uri, "new");
+        let remote = [play("remote", "2026-03-02T00:00:00Z")];
+        assert_eq!(*history.view(&remote), merged(history.plays(), &remote));
+        history.clear();
+        assert!(history.view(&[]).is_empty());
+        assert_eq!(reordered.len(), 5);
     }
 
     /// A play counts after 30 seconds or halfway through a shorter track.

@@ -81,25 +81,28 @@ impl AppDirs {
             crate::credentials::adopt_profile(&copy.state, &from.state)
         });
         let dirs = found.dirs.map_or_else(Self::fallback, Self::from);
-        let mut lines: Vec<_> = describe(&dirs, &found.mode).into_iter().collect();
+        let lines: Vec<_> = describe(&dirs, &found.mode).into_iter().collect();
         let portable = matches!(found.mode, fastframe_dirs::Mode::Portable { .. });
         if portable {
-            // The per-user file may be an installed copy's, so it stays.
-            if let Some(from) = installed_window_file()
-                && let Err(error) = adopt_window_file(&from, &dirs.portable_window_file())
-            {
-                lines.push((
-                    log::Level::Warn,
-                    format!("unable to copy {}: {error}", from.display()),
-                ));
-            }
-            // Its sign-in follows the folder when it moves to another drive.
-            if let Err(error) = crate::credentials::keep_profile(&dirs.state) {
-                lines.push((
-                    log::Level::Warn,
-                    format!("unable to record the portable credential profile: {error}"),
-                ));
-            }
+            // Both copies are durable writes whose fsync waits for the disk.
+            // Nothing at startup reads them back (the credential store hashes
+            // the same profile from the folder path when the marker is not
+            // there yet), so they run off the path to the first window.
+            let dirs = dirs.clone();
+            let _ = std::thread::Builder::new()
+                .name("portable-files".into())
+                .spawn(move || {
+                    // The per-user file may be an installed copy's, so it stays.
+                    if let Some(from) = installed_window_file()
+                        && let Err(error) = adopt_window_file(&from, &dirs.portable_window_file())
+                    {
+                        log::warn!("unable to copy {}: {error}", from.display());
+                    }
+                    // Its sign-in follows the folder when it moves to another drive.
+                    if let Err(error) = crate::credentials::keep_profile(&dirs.state) {
+                        log::warn!("unable to record the portable credential profile: {error}");
+                    }
+                });
         }
         Found {
             dirs,

@@ -399,10 +399,10 @@ impl Area {
         match self {
             Self::Account => Icon::User,
             Self::Playback => Icon::Headphones,
-            Self::Equalizer => Icon::AudioLines,
-            Self::Appearance => Icon::Sparkles,
+            Self::Equalizer => Icon::Sliders,
+            Self::Appearance => Icon::Appearance,
             Self::Proxy => Icon::Globe,
-            Self::Storage => Icon::Disc,
+            Self::Storage => Icon::Storage,
             Self::About => Icon::Info,
         }
     }
@@ -1848,18 +1848,21 @@ fn sections(app: &mut App, ui: &mut egui::Ui, filter: &str, area: Option<Area>) 
                 );
             }
             if equalizer_rows[1].matches(&needle, &equalizer) {
-                if theme::soft_button(
-                    ui,
-                    &palette,
-                    Some(Icon::AudioLines),
-                    super::listening::title(app.locale),
-                    false,
-                )
-                .clicked()
-                {
-                    app.actions
-                        .push(Action::Open(crate::model::Page::SoundStudio));
-                }
+                ui.horizontal_wrapped(|ui| {
+                    if theme::soft_button(
+                        ui,
+                        &palette,
+                        Some(Icon::AudioLines),
+                        super::listening::title(app.locale),
+                        false,
+                    )
+                    .clicked()
+                    {
+                        app.actions
+                            .push(Action::Open(crate::model::Page::SoundStudio));
+                    }
+                    super::listening::sound_reset(app, ui);
+                });
                 super::equalizer::show(app, ui);
             }
         });

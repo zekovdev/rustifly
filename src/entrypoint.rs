@@ -99,6 +99,41 @@ struct Cli {
     demo_click: Option<egui::Pos2>,
 }
 
+impl Cli {
+    /// The launch with no arguments, without building the clap command.
+    fn plain() -> Self {
+        Self {
+            control: None,
+            link: None,
+            device_name: None,
+            verbose: false,
+            start_hidden: false,
+            #[cfg(feature = "demo")]
+            demo: false,
+            #[cfg(feature = "demo")]
+            demo_update_feed: None,
+            #[cfg(feature = "demo")]
+            demo_data: None,
+            #[cfg(feature = "demo")]
+            demo_page: None,
+            #[cfg(feature = "demo")]
+            demo_show: None,
+            #[cfg(feature = "demo")]
+            demo_language: None,
+            #[cfg(feature = "demo")]
+            demo_shot: None,
+            #[cfg(feature = "demo")]
+            demo_shot_delay: 6000,
+            #[cfg(feature = "demo")]
+            demo_size: None,
+            #[cfg(feature = "demo")]
+            demo_drag: None,
+            #[cfg(feature = "demo")]
+            demo_click: None,
+        }
+    }
+}
+
 /// Remote control of the running instance, for Raycast scripts, launchers,
 /// and hands on keyboards.
 #[derive(Debug, clap::Subcommand)]
@@ -356,8 +391,12 @@ pub(crate) fn run() -> eframe::Result<()> {
     let launch = fastframe_update::intercept(&rustifly::updates::CONFIG);
     // Before any output is listed or opened.
     rustifly::sink::name_in_mixers();
-    let cli = Cli::from_arg_matches(&Cli::command().get_matches_from(&launch.arguments))
-        .unwrap_or_else(|error| error.exit());
+    let cli = if launch.arguments.len() == 1 && launch.receipt.is_none() && launch.error.is_none() {
+        Cli::plain()
+    } else {
+        Cli::from_arg_matches(&Cli::command().get_matches_from(&launch.arguments))
+            .unwrap_or_else(|error| error.exit())
+    };
     // Demo mode invents plays, settings, and a signed-in account. Without a
     // folder of its own it would write them into the real profile, where
     // they would pass for the user's history.
@@ -394,6 +433,8 @@ pub(crate) fn run() -> eframe::Result<()> {
     // creates a new one when the tray or MPRIS asks for it. Plain window
     // lifecycle, portable across desktops.
     let waker = backend::Waker::default();
+    #[cfg(windows)]
+    rustifly::app::prestart_media_controls(&waker);
 
     // A second launch surfaces the instance already running instead of
     // starting a rival one. Held for the lifetime of the process.
@@ -423,12 +464,18 @@ pub(crate) fn run() -> eframe::Result<()> {
     // and rasterization of the exact window icon with directories, logging,
     // settings and engine setup. Neither operation uses a window handle.
     #[cfg(windows)]
-    let _ = std::thread::Builder::new()
-        .name("window-assets".into())
-        .spawn(|| {
-            fastframe_fonts::system::fallbacks();
-            app_icon();
-        });
+    {
+        let _ = std::thread::Builder::new()
+            .name("window-icon".into())
+            .spawn(|| {
+                app_icon();
+            });
+        let _ = std::thread::Builder::new()
+            .name("font-fallbacks".into())
+            .spawn(|| {
+                fastframe_fonts::system::fallbacks();
+            });
+    }
     let default_filter = if cli.verbose {
         "info,librespot=info,rustifly=debug"
     } else {
@@ -456,7 +503,7 @@ pub(crate) fn run() -> eframe::Result<()> {
     // Launched from a desktop, stderr goes nowhere; keep the run's log where
     // a bug report can find it, and a line per panic in the panic log (with
     // any link in its message removed: a URL can carry a token).
-    if let Err(error) = fastframe_log::Logging::new("rustifly", env!("CARGO_PKG_VERSION"))
+    let logging = fastframe_log::Logging::new("rustifly", env!("CARGO_PKG_VERSION"))
         .filter(default_filter)
         .file(dirs.log_file())
         // A repeated warning once grew the log to 155 GB (#1233). 10 MiB
@@ -467,9 +514,8 @@ pub(crate) fn run() -> eframe::Result<()> {
         .panic_log(dirs.panic_log())
         .panic_message(fastframe_log::PanicMessage::Redacted(
             fastframe_log::redact::links,
-        ))
-        .init()
-    {
+        ));
+    if let Err(error) = logging.init() {
         eprintln!("not logging: {error}");
     }
     folders.log();

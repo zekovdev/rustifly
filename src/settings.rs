@@ -518,6 +518,25 @@ fn default_buffer_ms() -> u32 {
 }
 
 impl Settings {
+    // Serde uses Default for fields missing from older files. Only a genuinely
+    // new profile should opt into processing or request a new stream format.
+    fn first_run() -> Self {
+        let mut settings = Self {
+            soloist_quality: Some(5),
+            ..Self::default()
+        };
+        settings.apply_sound(crate::eq::EqSettings::default().signature());
+        settings
+    }
+
+    pub(crate) fn apply_sound(&mut self, sound: crate::eq::EqSettings) {
+        self.audio_engine = sound.engine;
+        self.eq_on = sound.on;
+        self.eq_bands_db = sound.bands_db;
+        self.eq_preamp_db = sound.preamp_db;
+        self.eq_headroom = sound.headroom;
+    }
+
     /// Only explicit lossy presets have an equivalent in the Rust decoder.
     /// Spotify's own default, lossless and future presets stay with Soloist.
     pub(crate) fn hybrid_bitrate(&self) -> Option<u16> {
@@ -657,6 +676,7 @@ impl Settings {
                 settings.proxy_password_legacy = !settings.proxy_password.is_empty();
                 settings
             }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::first_run(),
             Err(_) => Self::default(),
         }
     }
@@ -1222,6 +1242,45 @@ mod tests {
         assert!(old.home.made_for_you.visible);
         assert!(old.home.recommendations.visible);
         assert_eq!(old.volume, 12345);
+    }
+
+    #[test]
+    fn signature_is_for_new_profiles_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = Settings::load(&path);
+        assert!(settings.eq_on && settings.eq_headroom);
+        assert_eq!(settings.eq_bands_db, crate::eq::SIGNATURE.bands_db);
+        assert_eq!(settings.audio_engine.mode, crate::eq::engine::Mode::Studio);
+        assert_eq!((settings.bitrate, settings.soloist_quality), (320, Some(5)));
+        assert!(!settings.soloist_enabled);
+        settings.save(&path);
+        assert!(Settings::load(&path) == settings);
+
+        for mode in [
+            crate::eq::engine::Mode::Pure,
+            crate::eq::engine::Mode::Studio,
+            crate::eq::engine::Mode::Immersive,
+        ] {
+            settings.audio_engine.mode = mode;
+            settings.audio_engine.bass = 0.21;
+            settings.audio_engine.graphic[2] = -3.;
+            settings.eq_on = false;
+            settings.eq_headroom = false;
+            settings.eq_preamp_db = -1.;
+            settings.bitrate = 160;
+            settings.soloist_quality = None;
+            settings.previous_version = Some("3.0.2".into());
+            settings.save(&path);
+            assert!(Settings::load(&path) == settings);
+        }
+        std::fs::write(&path, r#"{"eq_on":true,"soloist_quality":3}"#).unwrap();
+        let old = Settings::load(&path);
+        assert!(old.eq_on);
+        assert_eq!(old.eq_bands_db, [0.; 10]);
+        assert_eq!(old.soloist_quality, Some(3));
+        std::fs::write(&path, "{}").unwrap();
+        assert!(Settings::load(&path) == Settings::default());
     }
 
     /// Notepad and Windows PowerShell can save UTF-8 with a byte order mark.

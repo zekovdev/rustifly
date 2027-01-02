@@ -55,10 +55,10 @@ fn source(l: &Lab, de: bool) -> &str {
 }
 fn play(ui: &mut Ui, p: &Palette, l: &Lab, de: bool) -> bool {
     let (icon, label) = if l.playing() {
-        (Icon::Pause, "Pause")
+        (Icon::PauseFilled, "Pause")
     } else {
         (
-            Icon::Play,
+            Icon::PlayFilled,
             if de {
                 "Hörtest starten"
             } else {
@@ -67,6 +67,47 @@ fn play(ui: &mut Ui, p: &Palette, l: &Lab, de: bool) -> bool {
         )
     };
     theme::circle_button(ui, icon, 44., p.text, p.text_hover(), p.window, label).clicked()
+}
+
+pub(super) fn sound_reset(app: &mut App, ui: &mut Ui) {
+    let de = app.locale == Locale::German;
+    let (label, tip, icon, action) = if app.sound_before_reset.is_some() {
+        (
+            if de { "Rückgängig" } else { "Undo reset" },
+            if de {
+                "Vorherigen Klang wiederherstellen"
+            } else {
+                "Restore your previous sound"
+            },
+            Icon::ArrowLeft,
+            Action::UndoSoundReset,
+        )
+    } else {
+        let current = crate::app::eq_settings(&app.settings);
+        if current == current.signature() {
+            return;
+        }
+        (
+            if de {
+                "Klang zurücksetzen"
+            } else {
+                "Reset sound"
+            },
+            if de {
+                "Studio mit Rustifly Signature und automatischer Pegelabsenkung. Eigene Presets und Gerätekorrekturen bleiben erhalten."
+            } else {
+                "Restore Studio with Rustifly Signature and automatic headroom. Saved presets and device corrections are kept."
+            },
+            Icon::Refresh,
+            Action::ResetSound,
+        )
+    };
+    if theme::soft_button(ui, &app.palette, Some(icon), label, false)
+        .on_hover_text(tip)
+        .clicked()
+    {
+        app.actions.push(action);
+    }
 }
 
 pub(super) fn show(app: &mut App, ui: &mut Ui) {
@@ -124,6 +165,13 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
                 app.actions.push(Action::SetAudioEngine(Box::new(engine)));
             }
         }
+        let reset = if w < 420. {
+            ui.add_space(6.);
+            block(ui, w, 32.)
+        } else {
+            r
+        };
+        sound_reset(app, &mut area(ui, reset, "reset-sound", w >= 420.));
         if l.measuring {
             measurement(ui, w, &p, &mut l, de)
         }
@@ -229,7 +277,9 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
             }
         });
         ui.add_space(22.);
-        let r = block(ui, w, if compact { 327. } else { 297. });
+        let wrap_presets = w < 442.;
+        let extra = if wrap_presets { 36. } else { 0. };
+        let r = block(ui, w, if compact { 327. + extra } else { 297. });
         ui.painter().rect_filled(
             r,
             16.,
@@ -251,7 +301,6 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
         );
         let row = body.with_min_y(body.top() + if compact { 31. } else { 0. });
         let row = row.with_max_y(row.top() + 31.);
-        let mut presets = area(ui, row, "presets", true);
         let mut bands = if settings.on && !pure {
             settings.bands_db
         } else {
@@ -259,35 +308,31 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
         };
         let old = bands;
         let mut apply = false;
-        presets.add_enabled_ui(!pure, |ui| {
-            if theme::icon_button(
-                ui,
-                Icon::Refresh,
-                16.,
-                p.secondary,
-                p.text,
-                if de { "EQ zurücksetzen" } else { "Reset EQ" },
-            )
-            .clicked()
+        let names = if de {
+            ["Signature", "Kontur", "Tiefbass", "Stimmen", "Linear"]
+        } else {
+            ["Signature", "Contour", "Deep bass", "Vocals", "Flat"]
+        };
+        let mut presets = area(ui, row, "presets", !compact);
+        for i in 0..PRESETS.len() {
+            if wrap_presets && i == 3 {
+                presets = area(ui, row.translate(vec2(0., extra)), "more-presets", false);
+            }
+            let index = if compact { i } else { PRESETS.len() - 1 - i };
+            let (name, values) = (names[index], PRESETS[index]);
+            let selected = !pure && settings.on && old == values;
+            if presets
+                .add_enabled_ui(!pure, |ui| theme::tab_button(ui, None, name, selected))
+                .inner
+                .clicked()
             {
-                bands = [0.; 10];
-                apply = true
+                bands = values;
+                apply = true;
             }
-            let names = if de {
-                ["Kontur", "Tiefbass", "Stimmen", "Linear"]
-            } else {
-                ["Contour", "Deep bass", "Vocals", "Flat"]
-            };
-            for (name, values) in names.into_iter().zip(PRESETS).rev() {
-                if theme::tab_button(ui, None, name, bands == values).clicked() {
-                    bands = values;
-                    apply = true
-                }
-            }
-        });
+        }
         graph(
             ui,
-            body.with_min_y(row.bottom() + 26.),
+            body.with_min_y(row.bottom() + 26. + extra),
             &p,
             &mut l,
             &mut bands,
@@ -498,9 +543,9 @@ fn measurement(ui: &mut Ui, w: f32, p: &Palette, l: &mut Lab, de: bool) {
                 p,
                 Some(Icon::AudioLines),
                 if de {
-                    "20 Audiotests ausführen"
+                    "25 Audiotests ausführen"
                 } else {
-                    "Run 20 audio tests"
+                    "Run 25 audio tests"
                 },
                 false,
             )
@@ -515,7 +560,7 @@ fn measurement(ui: &mut Ui, w: f32, p: &Palette, l: &mut Lab, de: bool) {
     } else if let Some(t) = l.report {
         let msg = if de {
             format!(
-                "{}/20 gemessen · Max. EQ-Abweichung {:.4} dB · RMS-Differenz {:.6} dB · Sample-Peak {:.2} dBFS · Linear-Nulltest {:.2e}",
+                "{}/25 gemessen · Max. EQ-Abweichung {:.4} dB · RMS-Differenz {:.6} dB · Sample-Peak {:.2} dBFS · Linear-Nulltest {:.2e}",
                 t.count,
                 t.deviation,
                 t.mismatch,
@@ -524,7 +569,7 @@ fn measurement(ui: &mut Ui, w: f32, p: &Palette, l: &mut Lab, de: bool) {
             )
         } else {
             format!(
-                "{}/20 measured · Max EQ error {:.4} dB · RMS difference {:.6} dB · Sample peak {:.2} dBFS · Flat null {:.2e}",
+                "{}/25 measured · Max EQ error {:.4} dB · RMS difference {:.6} dB · Sample peak {:.2} dBFS · Flat null {:.2e}",
                 t.count,
                 t.deviation,
                 t.mismatch,
@@ -796,17 +841,23 @@ pub(super) fn footer(app: &mut App, ui: &mut Ui, r: Rect) {
         "mute",
         false,
     );
+    let percent = if l.volume > 0. {
+        ((l.volume * 100.).round() as u8).max(1)
+    } else {
+        0
+    };
     if theme::icon_button(
         &mut row,
-        if l.volume == 0. {
-            Icon::VolumeX
-        } else {
-            Icon::Volume1
-        },
-        16.,
+        theme::volume_icon(percent),
+        18.,
         p.secondary,
         p.text,
-        if de { "Stummschalten" } else { "Mute" },
+        match (de, percent == 0) {
+            (true, true) => "Stummschaltung aufheben",
+            (true, false) => "Stummschalten",
+            (false, true) => "Unmute",
+            (false, false) => "Mute",
+        },
     )
     .clicked()
     {

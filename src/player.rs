@@ -1807,6 +1807,10 @@ fn apply_event(state: &mut LocalState, event: PlayerEvent) -> bool {
         }
         PlayerEvent::AudioKeyUnavailable { .. } => {
             let mut changed = set(&mut state.error, Some(AUDIO_KEY_REFUSED.into()));
+            // The engine stops this load. Do not let the previous track keep
+            // ownership of Connect while waiting for a separate Stopped event.
+            changed |= set(&mut state.playback, Playback::Stopped);
+            changed |= set(&mut state.position_at, None);
             changed |= set(&mut state.loading, false);
             changed |= set(&mut state.loading_uri, None);
             changed
@@ -2648,7 +2652,7 @@ mod tests {
 
     #[test]
     fn a_rejected_audio_key_has_its_own_error() {
-        let mut state = LocalState::default();
+        let mut state = playing_at(1_000);
 
         assert!(apply_event(
             &mut state,
@@ -2658,6 +2662,8 @@ mod tests {
             },
         ));
         assert_eq!(state.error.as_deref(), Some(AUDIO_KEY_REFUSED));
+        assert!(!state.is_active());
+        assert!(state.position_at.is_none());
         assert!(!state.loading);
     }
 

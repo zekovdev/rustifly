@@ -3505,10 +3505,10 @@ mod tests {
     #[test]
     fn only_a_few_covers_are_scaled_at_once() {
         use egui::load::ImageLoader;
+        // Drop the runtime and drain its pending pixel writes before removing the cache.
+        let dir = tempfile::tempdir().unwrap();
         let runtime = artwork_test_runtime();
-        let dir = std::env::temp_dir().join(format!("rustifly-at-once-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let loader = artwork_test_loader(&runtime, dir.clone());
+        let loader = artwork_test_loader(&runtime, dir.path().to_owned());
         let ctx = egui::Context::default();
         ctx.add_bytes_loader(Arc::new(loader.clone()));
         let scaler = loader.scaler();
@@ -3550,7 +3550,6 @@ mod tests {
             .await
             .expect("every copy is made in the end");
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A cover scrolled past before its turn is dropped rather than made,

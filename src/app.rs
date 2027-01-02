@@ -797,6 +797,29 @@ impl AccessibilityPace {
     }
 }
 
+#[cfg(windows)]
+static MEDIA_SLOT: std::sync::Mutex<
+    Option<std::thread::JoinHandle<fastframe_now_playing::NowPlaying>>,
+> = std::sync::Mutex::new(None);
+
+/// Starts the media controls' thread before `App::new`, so its WinRT setup
+/// overlaps the rest of the startup path.
+#[cfg(windows)]
+pub fn prestart_media_controls(waker: &Waker) {
+    let wake = waker.clone();
+    let spawned = std::thread::Builder::new()
+        .name("media-controls-start".into())
+        .spawn(move || MediaControls::start(media_app(), move || wake.wake()))
+        .ok();
+    *MEDIA_SLOT.lock().unwrap_or_else(|e| e.into_inner()) = spawned;
+}
+
+#[cfg(windows)]
+fn take_prestarted_media_controls()
+-> Option<std::thread::JoinHandle<fastframe_now_playing::NowPlaying>> {
+    MEDIA_SLOT.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 pub struct App {
     pub dirs: AppDirs,
     pub(crate) storage_usage: crate::storage::Usage,
@@ -1074,7 +1097,7 @@ pub struct App {
     /// Spotify knows of the other devices, as one list. Rebuilt when
     /// either side changes rather than every frame, and shared so that
     /// drawing it never copies the list.
-    pub recents_view: std::sync::Arc<[crate::api::models::PlayHistory]>,
+    pub recents_view: std::sync::Arc<Vec<crate::api::models::PlayHistory>>,
     pub recents_generation: u64,
     pub queue_tab: QueueTab,
     pub(crate) draft: crate::set::Draft,
@@ -1346,6 +1369,8 @@ pub struct App {
     /// The listener closed the audio-key banner, and no song has played
     /// here since: further refusals only toast.
     audio_key_banner_closed: bool,
+    /// Only a new Connect report may authorize a one-shot handoff after a failed load.
+    refused_local_poll: Option<(u64, Instant)>,
     /// The shared app's rate-limit count last read from the backend.
     shared_rate_limits_seen: u64,
     /// When Spotify last told the shared app it sent too many requests.
@@ -1487,6 +1512,7 @@ pub struct App {
     pub tap: std::sync::Arc<crate::sound::AudioTap>,
     pub eq: crate::eq::SharedEq,
     pub(crate) comparing: Option<(String, Instant, crate::eq::EqSettings)>,
+    pub(crate) sound_before_reset: Option<Box<crate::eq::EqSettings>>,
     /// What the demo types in the Settings filter.
     #[cfg(any(test, feature = "demo"))]
     pub demo_settings_filter: Option<String>,
@@ -1847,8 +1873,9 @@ impl App {
             std::sync::Arc::clone(&tap),
             std::sync::Arc::clone(&eq),
         );
-        // Reading a long local history is independent of starting the runtime.
-        // Join before using either snapshot, so no frame sees an empty session.
+        // Reading a long local history, the saved session and starting the
+        // media controls' thread are independent of the runtime. Join before
+        // using the snapshots, so no frame sees an empty session.
         #[cfg(windows)]
         let history = {
             let path = dirs.history_file();
@@ -1857,6 +1884,24 @@ impl App {
                 .spawn(move || crate::history::History::load(&path))
                 .ok()
         };
+        #[cfg(windows)]
+        let session_reader = {
+            let path = dirs.session_file();
+            std::thread::Builder::new()
+                .name("read-session".into())
+                .spawn(move || SessionState::load(&path))
+                .ok()
+        };
+        #[cfg(windows)]
+        let media_controls = options.media_controls.then(|| {
+            take_prestarted_media_controls().unwrap_or_else(|| {
+                let wake = waker.clone();
+                std::thread::Builder::new()
+                    .name("media-controls-start".into())
+                    .spawn(move || MediaControls::start(media_app(), move || wake.wake()))
+                    .expect("unable to start the media controls thread")
+            })
+        });
         let backend = Backend::spawn(
             dirs.clone(),
             engine_config,
@@ -1864,7 +1909,12 @@ impl App {
             waker.clone(),
             options.restore_sign_in,
         );
+        #[cfg(not(windows))]
         let session = SessionState::load(&dirs.session_file());
+        #[cfg(windows)]
+        let session = session_reader
+            .and_then(|worker| worker.join().ok())
+            .unwrap_or_else(|| SessionState::load(&dirs.session_file()));
         #[cfg(windows)]
         let plays = history
             .and_then(|worker| worker.join().ok())
@@ -1888,10 +1938,15 @@ impl App {
             backend.soloist_output_volume.remember(volume);
         }
         let soloist_onboarding = session.soloist_onboarding.restore(settings.soloist_enabled);
-        let wake = waker.clone();
-        let media_controls = options
-            .media_controls
-            .then(|| MediaControls::start(media_app(), move || wake.wake()));
+        #[cfg(not(windows))]
+        let media_controls = {
+            let wake = waker.clone();
+            options
+                .media_controls
+                .then(|| MediaControls::start(media_app(), move || wake.wake()))
+        };
+        #[cfg(windows)]
+        let media_controls = media_controls.and_then(|worker| worker.join().ok());
         #[cfg(target_os = "linux")]
         let system_appearance = {
             let wake = waker.clone();
@@ -2052,17 +2107,17 @@ impl App {
             restore_scroll: None,
             devices: Vec::new(),
             receivers: Vec::new(),
-            device_history: session.device_history.clone(),
-            account_language: session.account_language.clone(),
-            dj_heard: session.dj_heard.clone(),
+            device_history: session.device_history,
+            account_language: session.account_language,
+            dj_heard: session.dj_heard,
             dj_recordings: Vec::new(),
-            dj_profile: session.dj_profile.clone(),
-            seen_releases: session.seen_releases.clone(),
+            dj_profile: session.dj_profile,
+            seen_releases: session.seen_releases,
             release_visit: None,
-            studio: session.studio.clone(),
+            studio: session.studio,
             listening_lab: None,
             studio_session: Default::default(),
-            folder_colors: session.folder_colors.clone(),
+            folder_colors: session.folder_colors,
             dj_progress: Default::default(),
             activating_receiver: None,
             activating_play: false,
@@ -2083,7 +2138,7 @@ impl App {
                     // The queue as it was at close, shown until something
                     // plays; then the live queue takes over. One saved by
                     // an earlier version may still hold Spotify's padding.
-                    let mut rows = session.last_queue_rows.clone();
+                    let mut rows = session.last_queue_rows;
                     if RepeatMode::from_api(&session.repeat) == RepeatMode::Off {
                         let queued = Self::end_of_queued_rows(&rows, &session.last_added_queue);
                         Self::drop_wraparound(&mut rows, queued, current);
@@ -2118,7 +2173,7 @@ impl App {
             files: TestWriter(fastframe_file::Writer::new()),
             listening: None,
             recents: crate::model::CursorList::default(),
-            recents_view: std::sync::Arc::from([]),
+            recents_view: Default::default(),
             recents_generation: 0,
             draft: Default::default(),
             queue_tab: session
@@ -2260,6 +2315,7 @@ impl App {
             slow_banner: false,
             audio_key_banner: false,
             audio_key_banner_closed: false,
+            refused_local_poll: None,
             shared_rate_limits_seen: 0,
             shared_rate_limited_at: None,
             assumed_context: None,
@@ -2289,17 +2345,16 @@ impl App {
             user_names_revision: 0,
             user_name_failures: HashMap::new(),
             user_images: HashMap::new(),
-            recent_contexts: session.recent_contexts.clone(),
+            recent_contexts: session.recent_contexts,
             // Older versions saved the name Soloist makes up for a plain
             // list, which nothing can play (#1585).
             resume_context: session
                 .last_context
-                .clone()
                 .filter(|context| !context.starts_with("spotify:webapi:")),
-            resume_track: session.last_track.clone(),
+            resume_track: session.last_track,
             resume_position_ms: session.last_position_ms,
             resume_load: None,
-            resume_queue: session.last_added_queue.clone(),
+            resume_queue: session.last_added_queue,
             resume_on_soloist: false,
             manual_queue: Vec::new(),
             pending_queue_adds: Vec::new(),
@@ -2312,7 +2367,7 @@ impl App {
             play_search_serial: 0,
             last_album_queue: None,
             rootlist: Vec::new(),
-            rootlist_cache: session.rootlist.clone(),
+            rootlist_cache: session.rootlist,
             account_caches_generation: 0,
             account_caches_due: false,
             rootlist_read_at: None,
@@ -2325,7 +2380,7 @@ impl App {
             prerelease_serial: 0,
             copied_songs: Vec::new(),
             pending_pastes: Vec::new(),
-            collapsed_folders: session.collapsed_folders.clone(),
+            collapsed_folders: session.collapsed_folders,
             update: None,
             last_update_check: None,
             update_checking: false,
@@ -2342,6 +2397,7 @@ impl App {
             tap,
             eq,
             comparing: None,
+            sound_before_reset: None,
             #[cfg(any(test, feature = "demo"))]
             demo_settings_filter: None,
             pixels_per_point: 1.0,
@@ -2411,7 +2467,6 @@ impl App {
             tray.attach();
         }
     }
-
     pub fn leave_restored_full_screen(&mut self, ctx: &egui::Context) {
         // eframe restores the full screen fullscreen lyrics left behind when
         // the app closed in them, without the lyrics. The mode they came
@@ -4412,6 +4467,7 @@ impl App {
     }
 
     fn clear_soloist_target(&mut self) {
+        self.refused_local_poll = None;
         self.soloist_handback = false;
         let Some(id) = self.soloist_device_id.take() else {
             return;
@@ -4630,6 +4686,7 @@ impl App {
         self.soloist_device_id = device.as_ref().and_then(|device| device.id.clone());
         self.backend.send(Command::SoloistDevice(device));
         if newly_bound && let Some(id) = self.soloist_device_id.clone() {
+            self.audio_key_banner = false;
             self.soloist_settled = true;
             self.soloist_retry_at = None;
             self.soloist_bound_at = Some(Instant::now());
@@ -4741,6 +4798,7 @@ impl App {
                 }
                 self.slow_banner = false;
                 self.audio_key_banner = false;
+                self.refused_local_poll = None;
                 self.audio_key_banner_closed = false;
                 self.uploaded_covers.clear();
                 self.sign_in_url = None;
@@ -5397,7 +5455,19 @@ impl App {
         if let Some(error) = &state.error
             && self.local.error.as_deref() != Some(error.as_str())
         {
-            if error == crate::player::AUDIO_KEY_REFUSED && !self.audio_key_banner_closed {
+            if error == crate::player::AUDIO_KEY_REFUSED
+                && self.hybrid == hybrid::Route::Soloist
+                && self.soloist_device_id.is_some()
+            {
+                // Connect can address the built-in endpoint even with Soloist
+                // bound. Its failure says nothing about the selected output.
+                self.local_transfer_sequence = None;
+                self.audio_key_banner = false;
+                if self.transferring_to.is_none() && self.local_device_id.is_some() {
+                    self.refused_local_poll = Some((self.remote_poll_seq, Instant::now()));
+                    self.poll_remote_soon();
+                }
+            } else if error == crate::player::AUDIO_KEY_REFUSED && !self.audio_key_banner_closed {
                 // The banner explains it and says what still works.
                 self.audio_key_banner = true;
             } else {
@@ -5453,6 +5523,7 @@ impl App {
             && self.local.error.is_none()
         {
             // A song plays here again: the next refusal is news.
+            self.refused_local_poll = None;
             self.audio_key_banner = false;
             self.audio_key_banner_closed = false;
         }
@@ -9333,6 +9404,7 @@ impl App {
                             state,
                             received_at: Instant::now(),
                         });
+                        self.recover_refused_local(seq);
                         if let (Some(previous), Some(current)) = (
                             previous_shuffle,
                             self.remote
@@ -11072,6 +11144,29 @@ impl App {
                 if action == RemoteAction::Play {
                     self.remote_plays_pending = self.remote_plays_pending.saturating_sub(1);
                     let sent = self.play_sent.take();
+                    // A plain list can lose its context across a Soloist
+                    // restart. A bare resume then fails with a server error.
+                    // Only retry that same paused item, never a later choice.
+                    if let Err(error) = &result
+                        && matches!(error.status(), Some(500 | 502 | 503 | 504))
+                        && let Some(play) = &sent
+                        && play.request.is_none()
+                        && self.soloist_device_id.as_ref() == Some(&play.device)
+                        && self.targets_own_soloist()
+                        && self.remote_fresh().is_some_and(|r| {
+                            !r.state.is_playing
+                                && r.state.device.as_ref().and_then(|d| d.id.as_ref())
+                                    == Some(&play.device)
+                                && r.state.item.as_ref().is_some_and(|item| {
+                                    item.uri().starts_with("spotify:track:")
+                                        || item.uri().starts_with("spotify:episode:")
+                                })
+                                && r.state.context.as_ref().is_none_or(|c| c.uri.trim().is_empty())
+                        })
+                        && self.resume_snapshot()
+                    {
+                        return;
+                    }
                     if let Err(error) = &result
                         && let Some(play) = &sent
                         && self.soloist_coming_up(&play.device, error)
@@ -11318,6 +11413,32 @@ impl App {
     /// on Windows that panics while the computer has been up for less.
     fn poll_remote_soon(&mut self) {
         self.remote_poll_wanted = true;
+    }
+
+    fn recover_refused_local(&mut self, seq: u64) {
+        let Some((before, at)) = self.refused_local_poll else {
+            return;
+        };
+        if seq == before {
+            self.poll_remote_soon();
+            return;
+        }
+        self.refused_local_poll = None;
+        // Transfer the existing queue only if Spotify still reports the failed
+        // endpoint playing. Never resume a pause or take over another device.
+        if at.elapsed() < Duration::from_secs(8)
+            && self.hybrid == hybrid::Route::Soloist
+            && self.local.error.as_deref() == Some(crate::player::AUDIO_KEY_REFUSED)
+            && self.transferring_to.is_none()
+            && self.queued_play.is_none()
+            && let Some(id) = self.soloist_device_id.clone()
+            && self.selected_device.as_ref().is_none_or(|selected| selected == &id)
+            && let Some(active) = self.remote_fresh().and_then(|r| playing_device(&r.state))
+            && Some(active) == self.local_device_id.as_deref()
+            && active != id
+        {
+            self.transfer_remote(id, true);
+        }
     }
 
     // ---- navigation ------------------------------------------------------------
@@ -11968,7 +12089,7 @@ impl App {
 
     /// Merges local and Spotify history for the Recent tab.
     fn rebuild_recents(&mut self) {
-        self.recents_view = crate::history::merged(self.plays.plays(), &self.recents.items).into();
+        self.recents_view = self.plays.view(&self.recents.items);
     }
 
     /// Adds a page of play history to the Recents tab.
@@ -12335,6 +12456,7 @@ impl App {
     }
 
     fn start_play(&mut self, request: PlayRequest, shuffle_first: bool) {
+        self.refused_local_poll = None;
         self.startup_resume = None;
         self.soloist_handback = false;
         // Whatever starts now replaces a play still waiting for Liked Songs,
@@ -12871,7 +12993,11 @@ impl App {
         let Some(track) = self.resume_track.clone() else {
             return false;
         };
-        let mut request = match self.resume_context.clone() {
+        let context = self
+            .resume_context
+            .clone()
+            .filter(|uri| !uri.trim().is_empty());
+        let mut request = match context {
             Some(context) => PlayRequest::context(context).starting_at_uri(track),
             None => PlayRequest::tracks(vec![track]),
         };
@@ -12916,7 +13042,9 @@ impl App {
             .or_else(|| {
                 self.resume_context
                     .clone()
-                    .filter(|_| self.resume_track.as_ref() == Some(&uri))
+                    .filter(|context| {
+                        !context.trim().is_empty() && self.resume_track.as_ref() == Some(&uri)
+                    })
             });
         let mut request = match context {
             Some(context) => PlayRequest::context(context).starting_at_uri(uri),
@@ -12964,6 +13092,7 @@ impl App {
     }
 
     fn toggle_play(&mut self) {
+        self.refused_local_poll = None;
         // A press now replaces a play waiting for the device list.
         self.drop_held_requests();
         self.soloist_handback = false;
@@ -13005,7 +13134,12 @@ impl App {
                 let nothing_loaded = match device_id {
                     None => self.remote_fresh().is_none(),
                     Some(_) => {
-                        self.selected_device.is_none()
+                        let failed_local = self.local.error.as_deref()
+                            == Some(crate::player::AUDIO_KEY_REFUSED)
+                            && self.targets_own_soloist()
+                            && (self.resume_track.is_some()
+                                || self.remote_fresh().is_some_and(|r| r.state.item.is_some()));
+                        (self.selected_device.is_none() || failed_local)
                             && self.remote_elsewhere().is_none()
                             && playing != Some(true)
                     }
@@ -13696,6 +13830,7 @@ impl App {
     /// The listener chose where playback goes. A switch seen before that,
     /// or reported by a poll sent before it, must not undo the choice.
     fn note_playback_choice(&mut self, device: Option<&str>) {
+        self.refused_local_poll = None;
         self.deferred_takeover = None;
         self.takeover_after_poll = Some(self.remote_poll_seq);
         if let Some(device) = device {
@@ -16947,11 +17082,32 @@ impl App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
+            Action::ResetSound => {
+                let before = eq_settings(&self.settings);
+                let signature = before.signature();
+                if before != signature {
+                    self.settings.apply_sound(signature);
+                    self.push_eq();
+                    self.sound_before_reset = Some(Box::new(before));
+                }
+            }
+            Action::UndoSoundReset => {
+                if let Some(before) = self.sound_before_reset.take() {
+                    self.settings.apply_sound(*before);
+                    self.push_eq();
+                }
+            }
             Action::SetAudioEngine(engine) => {
                 let old = self.settings.audio_engine;
                 let engine = engine.clean();
-                if (engine.graphic != old.graphic && engine.graphic_on)
-                    || (engine.parametric != old.parametric && engine.parametric_on)
+                if (engine.graphic_on
+                    && (engine.graphic != old.graphic
+                        || engine.fine != old.fine
+                        || !old.graphic_on))
+                    || (engine.parametric_on
+                        && (engine.parametric != old.parametric
+                            || engine.focus != old.focus
+                            || !old.parametric_on))
                 {
                     self.settings.eq_on = true;
                 }
@@ -17964,6 +18120,9 @@ impl App {
             return;
         }
         listening.recorded = true;
+        // Release the UI snapshot before mutating a shared local history.
+        // No frame runs until rebuild_recents has installed the new view.
+        self.recents_view = Default::default();
         self.plays
             .record(crate::history::played_track(now), jiff::Timestamp::now());
         self.plays.save(&self.files, &self.dirs.history_file());
@@ -19071,6 +19230,7 @@ fn autoplay_seed(
     after: &LocalState,
 ) -> Option<String> {
     if !autoplay
+        || after.error.is_some()
         || !after.connected
         || after.playback != Playback::Stopped
         || before.playback != Playback::Playing
@@ -34686,6 +34846,108 @@ mod tests {
             track_sequence: sequence,
             ..LocalState::default()
         }
+    }
+
+    #[test]
+    fn soloist_refusal_requires_fresh_playing_local_report() {
+        for (device, playing, cancel, expected) in [
+            ("built-in", true, false, 1),
+            ("built-in", false, false, 0),
+            ("phone", true, false, 0),
+            ("own", true, false, 0),
+            ("built-in", true, true, 0),
+        ] {
+            let (_ctx, mut app) = listening_on_soloist("soloist-refusal");
+            app.settings.soloist_quality = Some(5);
+            app.local_ready = true;
+            app.local_device_id = Some("built-in".into());
+            app.local_transfer_sequence = Some(1);
+            app.backend.take_transfer_requests();
+            app.handle_local(local_refusal(1));
+            assert!(!app.audio_key_banner);
+            assert!(app.targets_own_soloist());
+            let report = |seq| ApiResponse::PlaybackState {
+                seq,
+                result: Ok(Some(PlaybackState {
+                    device: Some(Device {
+                        id: Some(device.into()),
+                        ..Default::default()
+                    }),
+                    is_playing: playing,
+                    ..Default::default()
+                })),
+            };
+            app.handle_api(report(app.remote_poll_seq));
+            assert!(app.backend.take_transfer_requests().is_empty());
+            if cancel {
+                app.note_playback_choice(Some("phone"));
+            }
+            for _ in 0..2 {
+                app.remote_poll_seq += 1;
+                app.handle_api(report(app.remote_poll_seq));
+            }
+            let transfers = app.backend.take_transfer_requests();
+            assert_eq!(transfers.len(), expected, "{device}, {playing}, {cancel}");
+            assert!(transfers.iter().all(|t| matches!(t,
+                ApiRequest::Transfer { device_id, play: true, .. } if device_id == "own"
+            )));
+            assert_eq!(app.settings.soloist_quality, Some(5));
+            app.backend.shutdown();
+        }
+    }
+
+    #[test]
+    fn selected_soloist_resumes_without_an_empty_playlist_link() {
+        let (_ctx, mut app) = listening_on_soloist("soloist-empty-link");
+        app.handle_local(local_refusal(1));
+        app.resume_track = Some("spotify:track:remembered".into());
+        app.resume_context = Some(String::new());
+        app.resume_position_ms = 24_000;
+        app.backend.take_remote_play_requests();
+        app.toggle_play();
+        let plays = app.backend.take_remote_play_requests();
+        assert!(matches!(plays.as_slice(),
+            [ApiRequest::Remote { device_id: Some(id), play: Some(play), .. }]
+                if id == "own" && play.context_uri.is_none()
+                    && play.uris == ["spotify:track:remembered"] && play.position_ms == 24_000
+        ), "{plays:?}");
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn soloist_failed_bare_resume_reloads_the_paused_item_once() {
+        let (_ctx, mut app) = listening_on_soloist("soloist-no-context");
+        app.soloist_bound_at = None;
+        app.remote = Some(RemoteSnapshot {
+            state: PlaybackState {
+                device: Some(Device {
+                    id: Some("own".into()),
+                    ..Default::default()
+                }),
+                item: Some(queued_song("spotify:track:paused")),
+                progress_ms: Some(17_000),
+                ..Default::default()
+            },
+            received_at: Instant::now(),
+        });
+        app.remember_remote_play(Some("own"), None);
+        app.backend.take_remote_play_requests();
+        let failed = || ApiResponse::Remote {
+            action: RemoteAction::Play,
+            result: Err(crate::api::ApiError::Status {
+                status: 500,
+                message: String::new(),
+            }),
+        };
+        app.handle_api(failed());
+        let plays = app.backend.take_remote_play_requests();
+        assert!(matches!(plays.as_slice(),
+            [ApiRequest::Remote { device_id: Some(id), play: Some(play), .. }]
+                if id == "own" && play.uris == ["spotify:track:paused"] && play.position_ms == 17_000
+        ), "{plays:?}");
+        app.handle_api(failed());
+        assert!(app.backend.take_remote_play_requests().is_empty());
+        app.backend.shutdown();
     }
 
     #[test]
@@ -50567,6 +50829,47 @@ mod tests {
         app.handle_auth(AuthStatus::SignedOut);
         assert!(app.dialog.is_none());
         assert!(!app.settings.personal_app_intro_seen);
+    }
+
+    #[test]
+    fn signature_reset_is_live_scoped_and_reversible() {
+        let ctx = egui::Context::default();
+        let mut app = headless_app();
+        let s = &mut app.settings;
+        s.eq_on = false;
+        s.audio_engine.mode = crate::eq::engine::Mode::Pure;
+        s.audio_engine.correction_on = false;
+        s.audio_engine.graphic[7] = 4.;
+        s.audio_engine.parametric[2].db = -2.;
+        s.audio_engine.width = 0.9;
+        s.corrections.insert("device".into(), Default::default());
+        s.eq_headroom = false;
+        s.eq_preamp_db = -3.;
+        s.eq_bands_db[0] = 2.;
+        s.balance = 0.32;
+        s.mono = true;
+        s.soloist_quality = Some(3);
+        s.bitrate = 96;
+        app.apply(Action::SaveEqPreset("Personal".into()), &ctx);
+        let before = app.settings.clone();
+        let mut expected = before.clone();
+        expected.apply_sound(eq_settings(&before).signature());
+        app.comparing = Some(("device".into(), Instant::now(), eq_settings(&before)));
+        app.settings_dirty = false;
+        app.apply(Action::ResetSound, &ctx);
+        assert!(app.settings_dirty && app.comparing.is_none());
+        assert!(app.settings == expected);
+        assert!(!app.settings.audio_engine.correction_on);
+        assert_eq!(*app.eq.lock().unwrap(), app.output_eq());
+        app.apply(Action::ResetSound, &ctx);
+        app.apply(Action::UndoSoundReset, &ctx);
+        assert!(app.settings == before);
+        assert_eq!(*app.eq.lock().unwrap(), app.output_eq());
+        app.apply(Action::ResetSound, &ctx);
+        app.apply(Action::SetEqBand(1, -3.), &ctx);
+        app.apply(Action::UndoSoundReset, &ctx);
+        assert_eq!(app.settings.eq_bands_db[1], -3.);
+        app.backend.shutdown();
     }
 
     /// A saved equalizer preset keeps the preamp with the bands, replaces

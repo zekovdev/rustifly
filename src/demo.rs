@@ -1468,8 +1468,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 app.user = None;
             }
             "recents" => {
-                app.recents_view =
-                    crate::history::merged(app.plays.plays(), &app.recents.items).into();
+                app.recents_view = app.plays.view(&app.recents.items);
                 app.show_queue_panel = true;
                 app.queue_tab = QueueTab::Recents;
             }
@@ -1486,7 +1485,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 app.show_queue_panel = true;
                 app.queue_tab = QueueTab::Recents;
                 app.recents.items.clear();
-                app.recents_view = std::sync::Arc::from([]);
+                app.recents_view = Default::default();
                 app.recents.complete = true;
                 app.recents.loaded_once = true;
                 app.recents.loading = surface == "recents-loading";
@@ -2739,6 +2738,65 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn linked_eq_controls_restore_manual_curves_and_device_import() {
+        use crate::eq::{
+            engine::Correction,
+            presets::{Fine, Focus, Relief},
+        };
+        let (ctx, mut app) = accessible_app("linked-eq");
+        apply_flags(&mut app, Some("settings"), Some("settings-equalizer"));
+        app.settings.eq_on = false;
+        app.settings.audio_engine.graphic[5] = 3.;
+        app.settings.audio_engine.parametric[0].db = -2.;
+        app.output_devices = Loadable::Loaded(demo_outputs());
+        let device = app.audio_profile_id().unwrap();
+        let import = Correction::parse("Preamp: -3 dB\n380 1 1").unwrap();
+        app.settings.corrections.insert(device, import);
+        let click = |app: &mut App, label: &str| {
+            accessible_frame_height(&ctx, app, vec![], 1050.);
+            let tree = accessible_frame_height(&ctx, app, vec![], 1050.);
+            let id = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label))
+                .unwrap_or_else(|| panic!("missing EQ button {label}"))
+                .0;
+            accessible_frame_height(
+                &ctx,
+                app,
+                vec![accessible_action(id, egui::accesskit::Action::Click, None)],
+                1050.,
+            );
+            accessible_frame_height(&ctx, app, vec![], 1050.);
+        };
+        click(&mut app, "31 bands");
+        click(&mut app, "Sub-bass");
+        assert!(app.output_eq().on);
+        assert_eq!(app.output_eq().engine.fine, Some(Fine::Sub));
+        click(&mut app, "Parametric");
+        click(&mut app, "Clarity");
+        assert_eq!(app.output_eq().engine.focus, Some(Focus::Clarity));
+        click(&mut app, "Correction");
+        click(&mut app, "Sibilance");
+        assert_eq!(
+            app.output_eq().correction.unwrap().relief,
+            Some(Relief::Sibilance)
+        );
+        click(&mut app, "Imported");
+        assert_eq!(app.output_eq().correction, Some(import));
+        click(&mut app, "Parametric");
+        click(&mut app, "Clear preset");
+        assert_eq!(app.output_eq().engine.focus, None);
+        assert_eq!(app.output_eq().engine.parametric[0].db, -2.);
+        assert_eq!(app.output_eq().engine.fine, Some(Fine::Sub));
+        click(&mut app, "31 bands");
+        click(&mut app, "Clear preset");
+        assert_eq!(app.output_eq().engine.fine, None);
+        assert_eq!(app.output_eq().engine.graphic[5], 3.);
+        app.backend.shutdown();
+    }
+
+    #[test]
     fn sound_studio_presets_change_the_real_eq_and_release_the_worker_on_exit() {
         let (ctx, mut app) = accessible_app("listening-presets");
         apply_flags(&mut app, Some("sound"), Some("focus,sound-studio"));
@@ -2759,7 +2817,10 @@ pub(crate) mod tests {
                 None,
             )],
         );
-        assert_eq!(app.output_eq().bands_db, crate::listening::PRESETS[1]);
+        assert_eq!(
+            app.output_eq().bands_db,
+            [5., 4., 1., -1., 0., 0., 0., 0.5, 0., 0.]
+        );
         assert!(app.output_eq().on);
         assert!(!app.listening_lab.as_ref().unwrap().playing());
         apply_flags(&mut app, Some("home"), Some("focus"));
@@ -3867,7 +3928,7 @@ pub(crate) mod tests {
             }
             app.queue_tab = QueueTab::Recents;
             app.recents.items.clear();
-            app.recents_view = std::sync::Arc::from([]);
+            app.recents_view = Default::default();
             app.recents.loaded_once = true;
             app.recents.complete = true;
             for (loading, error, sources) in [

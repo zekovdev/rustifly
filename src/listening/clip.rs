@@ -3,7 +3,8 @@ use crate::eq::{self, EqSettings};
 use std::path::Path;
 use symphonia::core::{audio::SampleBuffer, io::MediaSourceStream, probe::Hint};
 
-pub const PRESETS: [[f32; 10]; 4] = [
+pub const PRESETS: [[f32; 10]; 5] = [
+    eq::SIGNATURE.bands_db,
     [3.5, 4., 2., -0.5, -1., 0., 1.5, 1., 2., 1.5],
     [5., 4., 1., -1., 0., 0., 0., 0.5, 0., 0.],
     [0., -0.5, -1., 0., 0.5, 1.5, 2., 0.5, 1., 0.],

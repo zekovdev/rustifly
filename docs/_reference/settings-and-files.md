@@ -407,12 +407,12 @@ main fields are:
 | `sidebar_width` | `264` | Preferred Library width. Narrow windows temporarily limit it to leave room for the page |
 | `lyrics_width` | `360` | Preferred width of the lyrics panel |
 | `queue_width` | `360` | Preferred width of the queue panel |
-| `eq_on` | `false` | The equalizer shapes local playback |
+| `eq_on` | `true` | New profiles start in Studio with Rustifly Signature. Older files without this field keep the equalizer off. |
 | `eq_headroom` | `true` | Leave room for boosts in the equalizer |
 | `corrections` | `{}` | Output-specific equalizer corrections |
 | `exclusive_output` | `false` | Request exclusive output on supported devices |
 | `eq_preamp_db` | `0` | The preamp, in decibels, -12 to 12 |
-| `eq_bands_db` | ten zeros | The bands from 32 Hz to 16 kHz, in decibels, -12 to 12 |
+| `eq_bands_db` | `[4, 3, 0.5, -1, -0.5, 0, 1, 1.5, 1, 0.5]` | Signature gains from 32 Hz to 16 kHz in dB. Older files without these values keep a flat curve. |
 | `eq_user_presets` | `[]` | Equalizer presets you saved, each with a `name`, its `preamp_db` and its ten `bands_db`, listed after the built-in presets |
 | `balance` | `0` | Left to right, -1 to 1, for local playback |
 | `mono` | `false` | Play both channels the same |
@@ -430,6 +430,33 @@ main fields are:
 | `proxy_host` | none | Host of a manual HTTP or SOCKS5 proxy. Ignored when the mode is `off` or `system` |
 | `proxy_port` | none | Port of a manual HTTP or SOCKS5 proxy |
 | `proxy_username` | none | Optional proxy login for Web requests; authenticated local playback proxying is not supported |
+
+### Combining equalizer presets
+
+Start with **10 bands** in **Settings → Equalizer**. In Studio and Immersive,
+**31 bands → Match** follows the shape between the ten controls. The other
+six choices add a tonal adjustment. **Parametric** offers six more choices
+that take the active EQ bands into account. Changing the base curve updates
+the selected presets. Automatic headroom can lower the level to leave room
+for boosts.
+
+Choose **Clear preset** to return to the last manual settings in that tab.
+Editing a point directly turns the displayed values into your new manual
+curve. Switching a section off keeps its selection.
+
+Under **Correction**, choose the problem you hear on the current output.
+The six options each reduce one frequency range. They are general listening
+adjustments. Select **Imported** to return to a saved measurement for that
+output, including its preamp. Only one correction is active at a time.
+
+### Restoring the default sound
+
+Choose **Reset sound** in **Sound studio** or **Settings → Equalizer** to
+restore Studio, the Signature curve, zero preamp and automatic headroom.
+The button appears when your settings differ from that profile. **Undo reset**
+restores your previous sound until you change the EQ again or quit the app.
+Saved presets, device corrections, balance, mono and streaming quality stay
+as you set them. Select **Pure** to bypass processing.
 
 ## Command line
 
@@ -739,8 +766,11 @@ existing user files are preserved. Selecting Dark or Light is sufficient to stop
 ## Spotify Soloist
 
 **Settings → Spotify Soloist** offers the optional Spotify player. The
-`soloist_enabled` preference defaults to false. `soloist_quality` is `null` for
-Spotify's default, or 2, 3, 4 or 5 for Normal, High, Very high or Lossless;
+`soloist_enabled` preference defaults to false. New profiles request Lossless
+(`soloist_quality` set to 5) when you enable Soloist. Availability depends on
+the account and track. Existing profiles keep their choice. A missing or
+`null` value selects Spotify's default. Values 2, 3 and 4 select Normal,
+High and Very high.
 `soloist_normalize` defaults to true. Both reach Soloist through its own
 preference files before each start. Its personal key lives in the
 system credential store, never in settings. Under the state directory,

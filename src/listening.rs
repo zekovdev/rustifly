@@ -482,7 +482,7 @@ mod tests {
     fn matched() {
         let r = diagnostics();
         println!("lab: {r:?}");
-        assert_eq!(r.count, 20);
+        assert_eq!(r.count, 25);
         assert_eq!(r.null, 0.);
         assert!(r.mismatch < 0.00001);
         assert!(r.peak < 0.708);

@@ -15,6 +15,7 @@ use librespot_playback::{NUM_CHANNELS, SAMPLE_RATE};
 pub mod engine;
 #[cfg(test)]
 mod engine_tests;
+pub mod presets;
 
 /// The centre frequencies in hertz, an octave apart as ISO 266 has them, so
 /// every band covers as much music as the next.
@@ -67,6 +68,22 @@ impl Default for EqSettings {
 }
 
 impl EqSettings {
+    /// Studio voicing is independent of the listener's output calibration,
+    /// accessibility controls and choice of streaming format.
+    pub(crate) fn signature(self) -> Self {
+        Self {
+            engine: engine::Engine {
+                correction_on: self.engine.correction_on,
+                ..Default::default()
+            },
+            on: true,
+            bands_db: SIGNATURE.bands_db,
+            preamp_db: 0.,
+            headroom: true,
+            ..self
+        }
+    }
+
     /// The same settings kept within what the equalizer can do.
     pub fn clamped(mut self) -> Self {
         let clamp = |value: f32, limit: f32| {
@@ -94,8 +111,12 @@ impl EqSettings {
 
     /// Filter response used for playback and the curve display.
     pub fn curve(&self) -> Curve {
+        self.curve_at(SAMPLE_RATE)
+    }
+
+    pub(crate) fn curve_at(&self, rate: u32) -> Curve {
         let mut filters = Vec::with_capacity(engine::CAPACITY);
-        let preamp_db = self.prepare(true, f64::from(SAMPLE_RATE), &mut filters);
+        let preamp_db = self.prepare(true, f64::from(rate), &mut filters);
         Curve {
             preamp_db: preamp_db as f32,
             filters,
@@ -112,7 +133,9 @@ impl EqSettings {
             write_chain(&self.bands_db, rate, filters);
         }
         let legacy = filters.len();
-        let offset = self.engine.append(filters, rate, on, self.correction);
+        let offset = self
+            .engine
+            .append(filters, rate, on, &self.bands_db, self.correction);
         let preamp = if on { f64::from(self.preamp_db) } else { 0. };
         if self.headroom && filters.len() > legacy {
             // Narrow boosts can fall between the ten legacy weighting points.
@@ -380,6 +403,11 @@ pub struct Preset {
     pub bands_db: [f32; 10],
 }
 
+pub const SIGNATURE: Preset = Preset {
+    name: "Rustifly Signature",
+    bands_db: [4.0, 3.0, 0.5, -1.0, -0.5, 0.0, 1.0, 1.5, 1.0, 0.5],
+};
+
 /// The built-in presets, each strong enough to hear at once.
 pub const PRESETS: &[Preset] = &[
     Preset {
@@ -466,6 +494,7 @@ pub const PRESETS: &[Preset] = &[
         name: "Loudness",
         bands_db: [9.0, 7.0, 3.0, 0.0, -1.5, -1.5, 0.0, 2.5, 6.0, 8.0],
     },
+    SIGNATURE,
 ];
 
 /// The settings as the window and the player's thread share them.
@@ -492,6 +521,13 @@ impl std::ops::Deref for Published {
     }
 }
 impl Published {
+    pub(crate) fn preview_rate(&self) -> u32 {
+        match self.rate.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => SAMPLE_RATE,
+            rate => rate,
+        }
+    }
+
     /// Solve the graphic banks and compute headroom on the control side.
     /// The callback only copies clean coefficients into its reserved storage.
     pub fn publish(&self, settings: EqSettings) {

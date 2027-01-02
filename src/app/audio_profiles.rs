@@ -40,6 +40,8 @@ impl App {
 
     /// Sends equalizer settings to the player and marks them for saving.
     pub(super) fn push_eq(&mut self) {
+        self.comparing = None;
+        self.sound_before_reset = None;
         self.sync_audio_profile();
         self.settings_dirty = true;
     }

@@ -1,6 +1,7 @@
 //! Mode selection and native, keyboard-editable EQ controls.
 use super::*;
 use crate::eq::engine::{CENTRES, Correction, Engine, Mode};
+use crate::eq::presets::{Fine, Focus, Relief};
 use crate::i18n::Locale;
 
 fn tr(de: bool, german: &'static str, english: &'static str) -> &'static str {
@@ -58,7 +59,7 @@ pub(super) fn panel(app: &mut App, ui: &mut egui::Ui) -> bool {
         ui.push_id(page, |ui| match page {
             4 => effects(ui, &palette, de, &mut e),
             3 => profiles(app, ui, de, &mut e),
-            1 | 2 => bands(ui, &palette, de, &mut e, page == 2),
+            1 | 2 => bands(app, ui, de, &mut e, page == 2),
             _ => classic = true,
         });
     }
@@ -211,27 +212,70 @@ fn profiles(app: &mut App, ui: &mut egui::Ui, de: bool, e: &mut Engine) {
     let Some(key) = device else {
         return;
     };
-    if let Some(profile) = app.settings.corrections.get(&key) {
-        let title = tr(de, "Gerätekorrektur", "Device correction");
-        let detail = format!(
-            "{} Filter · {}",
+    let saved = app.settings.corrections.get(&key).copied();
+    let mut profile = saved.unwrap_or_default();
+    let imported = profile.filters.iter().any(|f| f.db != 0.) || profile.preamp != 0.;
+    let title = tr(de, "Gerätekorrektur", "Device correction");
+    let detail = if let Some(preset) = profile.relief {
+        let peak = preset.peaks()[0];
+        format!("{} Hz · {} · Q {}", peak.hz, decibels(peak.db), peak.q)
+    } else if imported {
+        format!(
+            "{} {} · {}",
             profile.filters.iter().filter(|p| p.db != 0.).count(),
+            tr(de, "Filter", "filters"),
             decibels(profile.preamp)
-        );
-        widgets::setting_row(ui, &p, title, &detail, |ui| {
+        )
+    } else {
+        tr(
+            de,
+            "Was stört dich an diesem Ausgang?",
+            "What would you like to reduce on this output?",
+        )
+        .to_owned()
+    };
+    widgets::setting_row(ui, &p, title, &detail, |ui| {
+        if saved.is_some() {
             widgets::switch(ui, &p, title, &mut e.correction_on);
-        });
-        if theme::soft_button(
+        }
+    });
+    let manual = if imported {
+        tr(de, "Import", "Imported")
+    } else {
+        tr(de, "Keine", "None")
+    };
+    let options = [
+        (None, manual),
+        (Some(Relief::Rumble), tr(de, "Rumpeln", "Rumble")),
+        (Some(Relief::Boom), tr(de, "Dröhnen", "Boom")),
+        (Some(Relief::Mud), tr(de, "Mulm", "Muddiness")),
+        (Some(Relief::Nasal), tr(de, "Näseln", "Nasal tone")),
+        (Some(Relief::Harsh), tr(de, "Schärfe", "Harshness")),
+        (Some(Relief::Sibilance), tr(de, "S-Laute", "Sibilance")),
+    ];
+    if let Some(pick) = widgets::wrapped_chips(ui, &p, &options, profile.relief) {
+        profile.relief = pick;
+        let next = (imported || pick.is_some()).then_some(profile);
+        if saved != next {
+            app.actions
+                .push(Action::SetCorrection(key.clone(), next.map(Box::new)));
+        }
+        if next.is_some() {
+            e.correction_on = true;
+        }
+    }
+    if imported
+        && profile.relief.is_none()
+        && theme::soft_button(
             ui,
             &p,
             Some(Icon::Trash),
-            tr(de, "Profil entfernen", "Remove profile"),
+            tr(de, "Import entfernen", "Remove import"),
             false,
         )
         .clicked()
-        {
-            app.actions.push(Action::SetCorrection(key.clone(), None));
-        }
+    {
+        app.actions.push(Action::SetCorrection(key.clone(), None));
     }
     ui.add_space(8.);
     ui.label(egui::RichText::new(tr(de,"Bis zu 10 Peak-Filter aus einem Messprofil einfügen. Pro Zeile Frequenz (Hz), Gain (dB) und Q oder ein AutoEQ-PK-Filter.",
@@ -287,30 +331,87 @@ fn profiles(app: &mut App, ui: &mut egui::Ui, de: bool, e: &mut Engine) {
     ui.data_mut(|d| d.insert_temp(id, text));
 }
 
-fn bands(ui: &mut egui::Ui, p: &Palette, de: bool, e: &mut Engine, param: bool) {
+fn bands(app: &mut App, ui: &mut egui::Ui, de: bool, engine: &mut Engine, param: bool) {
+    let p = &app.palette;
+    let ten = app.settings.eq_bands_db;
+    let rate = app.eq.preview_rate();
     let title = if param {
         tr(de, "Parametrischer EQ", "Parametric EQ")
     } else {
         tr(de, "31-Band-EQ", "31-band EQ")
     };
     let enabled = if param {
-        &mut e.parametric_on
+        &mut engine.parametric_on
     } else {
-        &mut e.graphic_on
+        &mut engine.graphic_on
     };
-    widgets::setting_row(
-        ui,
-        p,
-        title,
-        tr(
-            de,
-            "Zusätzlich zum 10-Band-EQ.",
-            "Applied alongside the 10-band EQ.",
-        ),
-        |ui| {
-            widgets::switch(ui, p, title, enabled);
-        },
-    );
+    let base = PRESETS
+        .iter()
+        .find(|preset| preset.bands_db == ten)
+        .map_or(tr(de, "Eigenes Profil", "Custom"), |preset| preset.name);
+    let detail = format!("{} · {base}", tr(de, "10-Band-EQ", "10-band EQ"));
+    widgets::setting_row(ui, p, title, &detail, |ui| {
+        widgets::switch(ui, p, title, enabled);
+    });
+    let manual = if (param && engine.parametric.iter().any(|p| p.db != 0.))
+        || (!param && engine.graphic.iter().any(|v| *v != 0.))
+    {
+        tr(de, "Eigene", "Custom")
+    } else {
+        tr(de, "Linear", "Flat")
+    };
+    let original = *engine;
+    let picked = if param {
+        let choices = [
+            (None, manual),
+            (Some(Focus::Weight), tr(de, "Fundament", "Weight")),
+            (Some(Focus::Attack), tr(de, "Anschlag", "Attack")),
+            (Some(Focus::Body), tr(de, "Fülle", "Body")),
+            (Some(Focus::Clarity), tr(de, "Klarheit", "Clarity")),
+            (Some(Focus::Speech), tr(de, "Sprache", "Speech")),
+            (Some(Focus::Detail), tr(de, "Details", "Detail")),
+        ];
+        widgets::wrapped_chips(ui, p, &choices, engine.focus).map(|v| engine.focus = v)
+    } else {
+        let choices = [
+            (None, manual),
+            (Some(Fine::Auto), tr(de, "Abgleich", "Match")),
+            (Some(Fine::Sub), tr(de, "Tiefbass", "Sub-bass")),
+            (Some(Fine::Kick), "Kick"),
+            (Some(Fine::Warm), tr(de, "Wärme", "Warmth")),
+            (Some(Fine::Voices), tr(de, "Stimmen", "Vocals")),
+            (Some(Fine::Air), tr(de, "Brillanz", "Air")),
+            (Some(Fine::Soft), tr(de, "Sanft", "Soft")),
+        ];
+        widgets::wrapped_chips(ui, p, &choices, engine.fine).map(|v| engine.fine = v)
+    };
+    if picked.is_some() {
+        if param {
+            engine.parametric_on = true;
+        } else {
+            engine.graphic_on = true;
+        }
+        if !app.settings.eq_on && original == *engine {
+            app.actions.push(Action::ToggleEq);
+        }
+    }
+    ui.add_space(6.);
+    // Display the actual linked values, cached until the input or rate changes.
+    // Only a hand edit commits them to the manual bank.
+    let cache = ui.scope_id().with("resolved");
+    let input = (*engine, ten, rate);
+    let mut edit = ui.data_mut(|d| {
+        if let Some((last, value)) = d.get_temp::<((Engine, [f32; 10], u32), Engine)>(cache)
+            && last == input
+        {
+            return value;
+        }
+        let value = engine.editor(&ten, rate, param);
+        d.insert_temp(cache, (input, value));
+        value
+    });
+    let before = edit;
+    let e = &mut edit;
     let id = ui.scope_id().with("band");
     let count = if param {
         e.parametric.len()
@@ -415,9 +516,11 @@ fn bands(ui: &mut egui::Ui, p: &Palette, de: bool, e: &mut Engine, param: bool) 
     };
     let key = id.with("curve");
     let points = ui.data_mut(|d| {
-        if let Some((last, area, points)) = d.get_temp::<(Engine, Rect, Vec<Pos2>)>(key)
+        if let Some((last, area, last_rate, points)) =
+            d.get_temp::<(Engine, Rect, u32, Vec<Pos2>)>(key)
             && last == preview
             && area == plot.0
+            && last_rate == rate
         {
             return points;
         }
@@ -425,14 +528,14 @@ fn bands(ui: &mut egui::Ui, p: &Palette, de: bool, e: &mut Engine, param: bool) 
             engine: preview,
             ..Default::default()
         }
-        .curve();
+        .curve_at(rate);
         let points: Vec<_> = (0..=300)
             .map(|i| {
                 let hz = 20. * 10f32.powf(i as f32 / 100.);
                 pos2(plot.x(hz), plot.y(curve.db_at(hz)))
             })
             .collect();
-        d.insert_temp(key, (preview, plot.0, points.clone()));
+        d.insert_temp(key, (preview, plot.0, rate, points.clone()));
         points
     });
     painter.add(fill_to(
@@ -459,6 +562,11 @@ fn bands(ui: &mut egui::Ui, p: &Palette, de: bool, e: &mut Engine, param: bool) 
         painter.circle_filled(at, radius + hover, p.text);
     }
     ui.add_space(8.);
+    let linked = if param {
+        engine.focus.is_some()
+    } else {
+        engine.fine.is_some()
+    };
     ui.horizontal_wrapped(|ui| {
         if theme::soft_button(ui, p, None, "−", false)
             .on_hover_text(tr(de, "Voriges Band", "Previous band"))
@@ -509,13 +617,31 @@ fn bands(ui: &mut egui::Ui, p: &Palette, de: bool, e: &mut Engine, param: bool) 
                     .suffix(" dB"),
             );
         }
-        if theme::soft_button(ui, p, None, tr(de, "Zurücksetzen", "Reset"), false).clicked() {
-            if param {
+        let label = if linked {
+            tr(de, "Preset entfernen", "Clear preset")
+        } else {
+            tr(de, "Zurücksetzen", "Reset")
+        };
+        if theme::soft_button(ui, p, None, label, false).clicked() {
+            if linked {
+                if param {
+                    engine.focus = None;
+                } else {
+                    engine.fine = None;
+                }
+            } else if param {
                 e.parametric = Engine::default().parametric;
             } else {
                 e.graphic.fill(0.);
             }
         }
     });
+    if param && e.parametric != before.parametric {
+        engine.focus = None;
+        engine.parametric = e.parametric;
+    } else if !param && e.graphic != before.graphic {
+        engine.fine = None;
+        engine.graphic = e.graphic;
+    }
     ui.data_mut(|d| d.insert_temp(id, selected));
 }

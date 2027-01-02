@@ -1814,6 +1814,8 @@ pub enum Action {
     OpenLocalFilesFolder,
     /// Switch the equalizer's effect on the sound on or off.
     ToggleEq,
+    ResetSound,
+    UndoSoundReset,
     SetEqBand(usize, f32),
     StudioBands([f32; 10]),
     Listen,
